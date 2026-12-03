@@ -23,7 +23,10 @@ export function registerAccountDeletion(
       const account = await options.context(request);
       const input = deleteAccountInputSchema.parse(request.body);
       if (account.role !== "user")
-        throw new DomainError(403, "Этот служебный аккаунт защищён от удаления");
+        throw new DomainError(
+          403,
+          "Этот служебный аккаунт защищён от удаления",
+        );
       const credentials = await accounts.credentials(account.email);
       if (
         !credentials ||
@@ -38,14 +41,23 @@ export function registerAccountDeletion(
         [account.sessionHash, credentials.password_hash],
       );
       const outcome = result.rows[0]?.outcome;
-      if (outcome === "unauthorized") throw new DomainError(401, "Войдите в аккаунт");
+      if (outcome === "unauthorized")
+        throw new DomainError(401, "Войдите в аккаунт");
       if (outcome === "protected")
-        throw new DomainError(403, "Этот служебный аккаунт защищён от удаления");
+        throw new DomainError(
+          403,
+          "Этот служебный аккаунт защищён от удаления",
+        );
       if (outcome === "pending")
-        throw new DomainError(409, "Дождитесь завершения текущей операции и повторите удаление");
+        throw new DomainError(
+          409,
+          "Дождитесь завершения текущей операции и повторите удаление",
+        );
       if (!outcome || !/^[a-f0-9-]{36}$/.test(outcome))
         throw new Error("Missing self-deletion receipt");
-      return reply.header("Cache-Control", "no-store").send({ ok: true, reference: outcome });
+      return reply
+        .header("Cache-Control", "no-store")
+        .send({ ok: true, reference: outcome });
     },
   );
 }

@@ -1,93 +1,327 @@
 import assert from "node:assert/strict";
-import {createHash,randomUUID} from "node:crypto";
-import {readFile} from "node:fs/promises";
-import test, {type TestContext} from "node:test";
-import {EmailRegistration, ServiceConsents, PhoneVerification, configurePhoneVerification, connectDatabase, migrate, type PhoneVerificationPolicy} from "./index.js";
-import {syntheticServiceConsents} from "./test-service-consents.js";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import test, { type TestContext } from "node:test";
+import {
+  EmailRegistration,
+  AiCreditLedger,
+  PhoneVerification,
+  configurePhoneVerification,
+  connectDatabase,
+  migrate,
+  type PhoneVerificationPolicy,
+} from "./index.js";
+import { syntheticServiceConsents } from "./test-service-consents.js";
 
 async function database(t: TestContext) {
-  const base=process.env.TEST_DATABASE_URL;
-  if(!base) {
-    const db=await connectDatabase("pglite://:memory:");
-    t.after(()=>db.close());
+  const base = process.env.TEST_DATABASE_URL;
+  if (!base) {
+    const db = await connectDatabase("pglite://:memory:");
+    t.after(() => db.close());
     return db;
   }
-  const url=new URL(base);
-  assert(["postgresql:","postgres:"].includes(url.protocol));
-  assert(["127.0.0.1","localhost","[::1]"].includes(url.hostname));
-  assert((url.port==="55438" && url.pathname==="/citygo_synthetic") || ((url.port||"5432")==="5432" && url.pathname==="/citygo_test"));
-  assert.equal(url.search+url.hash,"");
-  const name="cg_delete_"+randomUUID().replaceAll("-","");
-  const admin=await connectDatabase(base);
-  await admin.exec("create database "+name+" template template0");
-  url.pathname="/"+name;
-  const db=await connectDatabase(url.toString());
-  t.after(async()=>{try{await db.close();await admin.exec("drop database "+name);}finally{await admin.close();}});
+  const url = new URL(base);
+  assert(["postgresql:", "postgres:"].includes(url.protocol));
+  assert(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+  assert(
+    (url.port === "55438" && url.pathname === "/citygo_synthetic") ||
+      ((url.port || "5432") === "5432" && url.pathname === "/citygo_test"),
+  );
+  assert.equal(url.search + url.hash, "");
+  const name = "cg_delete_" + randomUUID().replaceAll("-", "");
+  const admin = await connectDatabase(base);
+  await admin.exec("create database " + name + " template template0");
+  url.pathname = "/" + name;
+  const db = await connectDatabase(url.toString());
+  t.after(async () => {
+    try {
+      await db.close();
+      await admin.exec("drop database " + name);
+    } finally {
+      await admin.close();
+    }
+  });
   return db;
 }
-const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
-test("synthetic self-erasure preserves the phone gift and other owners; late failure rolls back the complete transaction",async(t)=>{
-  const db=await database(t);
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+test("synthetic self-erasure preserves the phone gift and other owners; late failure rolls back the complete transaction", async (t) => {
+  const db = await database(t);
   await migrate(db);
-  const session=digest("deletion-session"), password="synthetic-digest", otherSession=digest("other-deletion-session");
-  const registration=new EmailRegistration(db);
-  const challengeEmail={consents:syntheticServiceConsents,id:randomUUID(),email:"former@example.test",passwordHash:password,proofHash:digest("email-proof"),codeHash:digest("email-code"),recipientKey:digest("email-recipient"),ipKey:digest("email-ip")};
+  const session = digest("deletion-session"),
+    password = "synthetic-digest",
+    otherSession = digest("other-deletion-session");
+  const registration = new EmailRegistration(db);
+  const challengeEmail = {
+    consents: syntheticServiceConsents,
+    id: randomUUID(),
+    email: "former@example.test",
+    passwordHash: password,
+    proofHash: digest("email-proof"),
+    codeHash: digest("email-code"),
+    recipientKey: digest("email-recipient"),
+    ipKey: digest("email-ip"),
+  };
   await registration.begin(challengeEmail);
-  await registration.markSent(challengeEmail.id,challengeEmail.codeHash);
-  const owner=await registration.confirm({id:challengeEmail.id,proofHash:challengeEmail.proofHash,codeHash:challengeEmail.codeHash,sessionHash:session});
-  const other=await new ServiceConsents(db).register("other@example.test","other-digest",otherSession,syntheticServiceConsents);
-  await db.query("insert into agent_threads(user_id,agent_key,context) values($1,'housing','{\"city\":\"Synthetic\"}'),($2,'housing','{\"city\":\"Elsewhere\"}')",[owner.id,other.id]);
-  await db.exec("insert into messages(thread_id,role,content) select id,'user','private thread content' from agent_threads");
-  await db.exec("insert into personal_plan_items(user_id,source_message_id,operation_id,create_request_hash,title,details) select t.user_id,null,gen_random_uuid(),repeat('a',64),'synthetic plan','test details' from agent_threads t join messages m on m.thread_id=t.id");
-  const policy:PhoneVerificationPolicy={identityKeyFingerprint:digest("synthetic-key"),normalizationVersion:"e164-v1",limits:{userHourly:3,phoneHourly:3,ipHourly:10,cooldownSeconds:0,globalDaily:20,globalTotal:100}};
-  await configurePhoneVerification(db,policy);
-  const phone=new PhoneVerification(db,policy);
-  const ctx={userId:owner.id,sessionTokenHash:session};
-  const challenge={id:randomUUID(),phoneKey:digest("test-phone"),proofHash:digest("test-proof"),codeHash:digest("test-code"),ipKey:digest("test-ip")};
-  await phone.begin(ctx,challenge);
-  await phone.markAccepted(challenge.id,challenge.codeHash);
-  const gift=await phone.confirm(ctx,{id:challenge.id,phoneKey:challenge.phoneKey,proofHash:challenge.proofHash,codeHash:challenge.codeHash,protectedPhone:"pc1."+["a".repeat(64),"b".repeat(24),"cc".repeat(11),"d".repeat(32)].join(".")});
-  const erase=async(token=session,pw=password)=>(await db.query<{outcome:string}>("select citygo_delete_own_account($1,$2) as outcome",[token,pw])).rows[0]!.outcome;
-  assert.equal(await erase(session,"changed-since-verification"),"unauthorized");
-  const thread=(await db.query<{id:string}>("select id::text from agent_threads where user_id=$1",[owner.id])).rows[0]!.id;
-  await db.query("insert into chat_requests(thread_id,request_id,status) values($1,$2,'running')",[thread,randomUUID()]);
-  assert.equal(await erase(),"pending");
-  await db.query("update chat_requests set status='interrupted' where thread_id=$1",[thread]);
-  await db.exec("create function test_late_erase_failure() returns trigger language plpgsql as $$ begin raise exception 'late synthetic failure'; end $$; create trigger test_late_erase_failure before insert on audit_log for each row when (new.action='account.self_deleted') execute function test_late_erase_failure()");
-  await assert.rejects(erase(),/late synthetic failure/);
-  assert.equal((await db.query("select 1 from sessions where user_id=$1",[owner.id])).rows.length,1);
-  assert.equal((await db.query("select 1 from messages where thread_id=$1",[thread])).rows.length,1);
+  await registration.markSent(challengeEmail.id, challengeEmail.codeHash);
+  const owner = await registration.confirm({
+    id: challengeEmail.id,
+    proofHash: challengeEmail.proofHash,
+    codeHash: challengeEmail.codeHash,
+    sessionHash: session,
+  });
+  const otherChallenge = {
+    ...challengeEmail,
+    id: randomUUID(),
+    email: "other@example.test",
+    recipientKey: digest("other-email-recipient"),
+    codeHash: digest("other-email-code"),
+    proofHash: digest("other-email-proof"),
+  };
+  await registration.begin(otherChallenge);
+  await registration.markSent(otherChallenge.id, otherChallenge.codeHash);
+  const other = await registration.confirm({
+    id: otherChallenge.id,
+    proofHash: otherChallenge.proofHash,
+    codeHash: otherChallenge.codeHash,
+    sessionHash: otherSession,
+  });
+  await db.query(
+    "insert into agent_threads(user_id,agent_key,context) values($1,'housing','{\"city\":\"Synthetic\"}'),($2,'housing','{\"city\":\"Elsewhere\"}')",
+    [owner.id, other.id],
+  );
+  await db.exec(
+    "insert into messages(thread_id,role,content) select id,'user','private thread content' from agent_threads",
+  );
+  await db.exec(
+    "insert into personal_plan_items(user_id,source_message_id,operation_id,create_request_hash,title,details) select t.user_id,null,gen_random_uuid(),repeat('a',64),'synthetic plan','test details' from agent_threads t join messages m on m.thread_id=t.id",
+  );
+  const policy: PhoneVerificationPolicy = {
+    identityKeyFingerprint: digest("synthetic-key"),
+    normalizationVersion: "e164-v1",
+    limits: {
+      userHourly: 3,
+      phoneHourly: 3,
+      ipHourly: 10,
+      cooldownSeconds: 0,
+      globalDaily: 20,
+      globalTotal: 100,
+    },
+  };
+  await configurePhoneVerification(db, policy);
+  const phone = new PhoneVerification(db, policy);
+  const ctx = { userId: owner.id, sessionTokenHash: session };
+  const challenge = {
+    id: randomUUID(),
+    phoneKey: digest("test-phone"),
+    proofHash: digest("test-proof"),
+    codeHash: digest("test-code"),
+    ipKey: digest("test-ip"),
+  };
+  await phone.begin(ctx, challenge);
+  await phone.markAccepted(challenge.id, challenge.codeHash);
+  const gift = await phone.confirm(ctx, {
+    id: challenge.id,
+    phoneKey: challenge.phoneKey,
+    proofHash: challenge.proofHash,
+    codeHash: challenge.codeHash,
+    protectedPhone:
+      "pc1." +
+      ["a".repeat(64), "b".repeat(24), "cc".repeat(11), "d".repeat(32)].join(
+        ".",
+      ),
+  });
+  const purchase = randomUUID();
+  await new AiCreditLedger(db, "routerai_citygo_10x").topUpConfirmed(
+    owner.id,
+    purchase,
+    {
+      providerPaymentId: randomUUID(),
+      merchantId: "synthetic-store",
+      test: true,
+      paidKopeks: 10000,
+      currency: "RUB",
+      verification: "server_get_succeeded",
+      verifiedAt: "2026-10-18T00:00:00.000Z",
+    },
+  );
+  const retainedPurchase = () =>
+    db.query(
+      "select to_jsonb(l) as lot,to_jsonb(p) as payment from credit_source_lots l join ai_credit_topups p on p.operation_id=l.paid_operation_id where l.user_id=$1 and p.operation_id=$2",
+      [owner.id, purchase],
+    );
+  const originalPurchase = (await retainedPurchase()).rows;
+  assert.equal(originalPurchase.length, 1);
+  const erase = async (token = session, pw = password) =>
+    (
+      await db.query<{ outcome: string }>(
+        "select citygo_delete_own_account($1,$2) as outcome",
+        [token, pw],
+      )
+    ).rows[0]!.outcome;
+  assert.equal(
+    await erase(session, "changed-since-verification"),
+    "unauthorized",
+  );
+  const thread = (
+    await db.query<{ id: string }>(
+      "select id::text from agent_threads where user_id=$1",
+      [owner.id],
+    )
+  ).rows[0]!.id;
+  await db.query(
+    "insert into chat_requests(thread_id,request_id,status) values($1,$2,'running')",
+    [thread, randomUUID()],
+  );
+  assert.equal(await erase(), "pending");
+  await db.query(
+    "update chat_requests set status='interrupted' where thread_id=$1",
+    [thread],
+  );
+  await db.exec(
+    "create function test_late_erase_failure() returns trigger language plpgsql as $$ begin raise exception 'late synthetic failure'; end $$; create trigger test_late_erase_failure before insert on audit_log for each row when (new.action='account.self_deleted') execute function test_late_erase_failure()",
+  );
+  await assert.rejects(erase(), /late synthetic failure/);
+  assert.equal(
+    (await db.query("select 1 from sessions where user_id=$1", [owner.id])).rows
+      .length,
+    1,
+  );
+  assert.equal(
+    (await db.query("select 1 from messages where thread_id=$1", [thread])).rows
+      .length,
+    1,
+  );
   await db.exec("drop trigger test_late_erase_failure on audit_log");
-  const suffix=randomUUID().replaceAll("-","");
-  const roles={citygo_api:"cg_erase_api_"+suffix,citygo_worker:"cg_erase_worker_"+suffix,citygo_backup:"cg_erase_backup_"+suffix};
-  const created:string[]=[];
+  const suffix = randomUUID().replaceAll("-", "");
+  const roles = {
+    citygo_api: "cg_erase_api_" + suffix,
+    citygo_worker: "cg_erase_worker_" + suffix,
+    citygo_backup: "cg_erase_backup_" + suffix,
+  };
+  const created: string[] = [];
   try {
-    for(const role of Object.values(roles)){
-      await db.exec("create role "+role+" nologin");
+    for (const role of Object.values(roles)) {
+      await db.exec("create role " + role + " nologin");
       created.push(role);
     }
-  const grants=await readFile(new URL("../../../deploy/postgres/grants.sql",import.meta.url),"utf8");
-  let localGrants=grants.replace(/^\\set[^\n]*\n/m,"");
-  for(const [name,role] of Object.entries(roles)) localGrants=localGrants.replaceAll(name,role);
-  await db.exec(localGrants);
-  const fn="select citygo_delete_own_account($1,$2) as outcome";
-  await assert.rejects(db.transaction(async tx=>{ await tx.exec("set local role "+roles.citygo_worker); await tx.query(fn,[session,password]); }),{code:"42501"});
-  await assert.rejects(db.transaction(async tx=>{ await tx.exec("set local role "+roles.citygo_api); await tx.exec("delete from phone_welcome_claims"); }),{code:"42501"});
-  const outcome=await db.transaction(async tx=>{
-    await tx.exec("set local role "+roles.citygo_api);
-    return (await tx.query<{outcome:string}>(fn,[session,password])).rows[0]!.outcome;
-  });
-  assert.match(outcome,/^[a-f0-9-]{36}$/);
-  assert.equal(await erase(),"unauthorized");
+    const grants = await readFile(
+      new URL("../../../deploy/postgres/grants.sql", import.meta.url),
+      "utf8",
+    );
+    let localGrants = grants.replace(/^\\set[^\n]*\n/m, "");
+    for (const [name, role] of Object.entries(roles))
+      localGrants = localGrants.replaceAll(name, role);
+    await db.exec(localGrants);
+    const fn = "select citygo_delete_own_account($1,$2) as outcome";
+    await assert.rejects(
+      db.transaction(async (tx) => {
+        await tx.exec("set local role " + roles.citygo_worker);
+        await tx.query(fn, [session, password]);
+      }),
+      { code: "42501" },
+    );
+    await assert.rejects(
+      db.transaction(async (tx) => {
+        await tx.exec("set local role " + roles.citygo_api);
+        await tx.exec("delete from phone_welcome_claims");
+      }),
+      { code: "42501" },
+    );
+    const eraseAsApi = () =>
+      db.transaction(async (tx) => {
+        await tx.exec("set local role " + roles.citygo_api);
+        return (await tx.query<{ outcome: string }>(fn, [session, password]))
+          .rows[0]!.outcome;
+      });
+    const outcomes = await Promise.all([eraseAsApi(), eraseAsApi()]);
+    assert.equal(
+      outcomes.filter((result) => result === "unauthorized").length,
+      1,
+    );
+    const receipt = outcomes.find((result) => result !== "unauthorized");
+    assert.ok(receipt && /^[a-f0-9-]{36}$/.test(receipt));
+    assert.equal(await erase(), "unauthorized");
   } finally {
-    for(const role of created.reverse()){ await db.exec("drop owned by "+role); await db.exec("drop role "+role); }
+    for (const role of created.reverse()) {
+      await db.exec("drop owned by " + role);
+      await db.exec("drop role " + role);
+    }
   }
-  assert.equal((await db.query("select 1 from personal_plan_items where user_id=$1",[owner.id])).rows.length,0);
-  assert.equal((await db.query("select 1 from personal_plan_items where user_id=$1",[other.id])).rows.length,1);
-  assert.equal((await db.query("select 1 from messages where thread_id=$1",[thread])).rows.length,0);
-  assert.equal((await db.query("select 1 from user_credentials where email='former@example.test'")).rows.length,0);
-  assert.deepEqual((await db.query("select distinct subject_email from service_consent_events where user_id=$1",[owner.id])).rows,[{subject_email:null}]);
-  assert.deepEqual((await db.query("select protected_phone,unlinked_at is not null as unlinked from phone_contact_bindings where user_id=$1",[owner.id])).rows,[{protected_phone:null,unlinked:true}]);
-  assert.deepEqual((await db.query("select amount_micros::text from ai_credit_entries where operation_id=$1",[gift.operationId])).rows,[{amount_micros:"500000000"}]);
-  assert.equal((await db.query("select 1 from phone_welcome_claims where phone_key=$1",[challenge.phoneKey])).rows.length,1);
+  assert.equal(
+    (
+      await db.query("select 1 from personal_plan_items where user_id=$1", [
+        owner.id,
+      ])
+    ).rows.length,
+    0,
+  );
+  assert.equal(
+    (
+      await db.query("select 1 from personal_plan_items where user_id=$1", [
+        other.id,
+      ])
+    ).rows.length,
+    1,
+  );
+  assert.equal(
+    (await db.query("select 1 from messages where thread_id=$1", [thread])).rows
+      .length,
+    0,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "select 1 from user_credentials where email='former@example.test'",
+      )
+    ).rows.length,
+    0,
+  );
+  assert.deepEqual(
+    (
+      await db.query(
+        "select distinct subject_email from service_consent_events where user_id=$1",
+        [owner.id],
+      )
+    ).rows,
+    [{ subject_email: null }],
+  );
+  assert.deepEqual(
+    (
+      await db.query(
+        "select protected_phone,unlinked_at is not null as unlinked from phone_contact_bindings where user_id=$1",
+        [owner.id],
+      )
+    ).rows,
+    [{ protected_phone: null, unlinked: true }],
+  );
+  assert.deepEqual((await retainedPurchase()).rows, originalPurchase);
+  await assert.rejects(
+    phone.begin(
+      { userId: other.id, sessionTokenHash: otherSession },
+      {
+        ...challenge,
+        id: randomUUID(),
+        proofHash: digest("different-phone-proof"),
+      },
+    ),
+    /Разовый подарок уже использован/,
+  );
+  assert.deepEqual(
+    (
+      await db.query(
+        "select amount_micros::text from ai_credit_entries where operation_id=$1",
+        [gift.operationId],
+      )
+    ).rows,
+    [{ amount_micros: "500000000" }],
+  );
+  assert.equal(
+    (
+      await db.query("select 1 from phone_welcome_claims where phone_key=$1", [
+        challenge.phoneKey,
+      ])
+    ).rows.length,
+    1,
+  );
 });
