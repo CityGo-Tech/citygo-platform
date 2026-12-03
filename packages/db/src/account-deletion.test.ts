@@ -3,6 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import {
+  AccountReset,
+  ClosedAccountRestart,
+  FreshAccountReset,
   EmailRegistration,
   AiCreditLedger,
   DomainError,
@@ -418,3 +421,89 @@ test(
     );
   },
 );
+
+test("maintenance plans fingerprint and retain the deleted account and its purchase reference", async (t) => {
+  const db = await database(t);
+  await migrate(db);
+  const session = digest("retired-owner"),
+    password = "synthetic-retired-owner";
+  const owner = await new ServiceConsents(db).register(
+    "retired@example.test",
+    password,
+    session,
+    syntheticServiceConsents,
+  );
+  const options = { expectedUserCount: 1, maintenanceConfirmed: true as const };
+  const closed = new ClosedAccountRestart(db),
+    fresh = new FreshAccountReset(db);
+  const beforeClosed = await closed.plan(options),
+    beforeFresh = await fresh.plan(options);
+  const result = await db.query<{ reference: string }>(
+    "select citygo_delete_own_account($1,$2) as reference",
+    [session, password],
+  );
+  const reference = result.rows[0]!.reference;
+  const closedPlan = await closed.plan(options),
+    freshPlan = await fresh.plan(options);
+  const inventory = await new AccountReset(db).plan(options);
+  for (const plan of [closedPlan, freshPlan, inventory]) {
+    assert.equal(plan.counts.account_deletions, 1);
+    assert.deepEqual(
+      plan.blockers.find(
+        (b) => b.code === "ACCOUNT_DELETION_HISTORY_REQUIRES_REVIEW",
+      ),
+      { code: "ACCOUNT_DELETION_HISTORY_REQUIRES_REVIEW", count: 1 },
+    );
+  }
+  assert.ok(inventory.retained.includes("account_deletions"));
+  assert.ok(closedPlan.retained.includes("account_deletions"));
+  assert.ok(freshPlan.preservedTables.includes("account_deletions"));
+  assert.ok(!freshPlan.erasedTables.includes("account_deletions"));
+  assert.notEqual(
+    closedPlan.snapshotFingerprint,
+    beforeClosed.snapshotFingerprint,
+  );
+  assert.notEqual(
+    freshPlan.snapshotFingerprint,
+    beforeFresh.snapshotFingerprint,
+  );
+  const input = {
+    ...options,
+    backupReceiptSha256: "b".repeat(64),
+    servicesStoppedConfirmed: true as const,
+    passwordHash: "synthetic-restart-password",
+  };
+  await assert.rejects(
+    closed.apply({
+      ...input,
+      retainedAuditsReviewed: true,
+      expectedSnapshotFingerprint: closedPlan.snapshotFingerprint,
+    }),
+    { statusCode: 409 },
+  );
+  await assert.rejects(
+    fresh.apply({
+      ...input,
+      destructiveResetConfirmed: true,
+      expectedSnapshotFingerprint: freshPlan.snapshotFingerprint,
+    }),
+    { statusCode: 409 },
+  );
+  assert.deepEqual(
+    (
+      await db.query(
+        "select u.status,d.reference from users u join account_deletions d on d.user_id=u.id where u.id=$1",
+        [owner.id],
+      )
+    ).rows,
+    [{ status: "deleted", reference }],
+  );
+  assert.equal(
+    (
+      await db.query("select from user_credentials where user_id=$1", [
+        owner.id,
+      ])
+    ).rows.length,
+    0,
+  );
+});

@@ -6,6 +6,7 @@ import type { AccountResetBlocker } from "./account-reset.js";
 // One operator-only transition before the FIRST administrator bootstrap. This
 // is not account deletion, a public erasure API, a migration, or a reset job.
 const tables = [
+  "account_deletions",
   "user_acquisition",
   "human_support_requests",
   "human_support_replies",
@@ -90,6 +91,7 @@ const tables = [
 ] as const;
 // No money, attempt, receipt, policy, migration, catalog or usage row is rewritten.
 const retainedTables = [
+  "account_deletions",
   "human_support_requests",
   "human_support_replies",
   "human_support_reads",
@@ -339,6 +341,11 @@ async function takeSnapshot(tx: Sql): Promise<Snapshot> {
 async function inspect(tx: Sql, options: Options) {
   const { snapshot, bootstrapCompleted } = await lockedSnapshot(tx);
   const blockers: AccountResetBlocker[] = [];
+  if (snapshot.counts.account_deletions)
+    blockers.push({
+      code: "ACCOUNT_DELETION_HISTORY_REQUIRES_REVIEW",
+      count: snapshot.counts.account_deletions,
+    });
   // Private display metadata has no erasure authorization in these legacy tools.
   // A cleared title still retains its CAS evidence and needs separate review.
   if (snapshot.counts.conversation_titles)

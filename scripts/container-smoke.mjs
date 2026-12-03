@@ -154,6 +154,15 @@ try {
     "-f",
     "/fixtures/grants.sql",
   ]);
+  assert.equal(
+    psql(
+      `select has_function_privilege('citygo_api','citygo_delete_own_account(text,text)','EXECUTE')
+        and not has_function_privilege('citygo_worker','citygo_delete_own_account(text,text)','EXECUTE')
+        and not has_table_privilege('citygo_api','account_deletions','INSERT')
+        and not has_table_privilege('citygo_api','account_deletions','DELETE')`,
+    ),
+    "t",
+  );
   assertClosedPaymentAdmission(psql);
   assert.equal(
     psql(

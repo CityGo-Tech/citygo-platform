@@ -99,7 +99,7 @@ test("reset and literal disposable rewinds retain a real accepted mode snapshot 
   );
   const before = await captureRestartRows(db),
     options = { expectedUserCount: 1, maintenanceConfirmed: true as const };
-  assert.equal(Object.keys(before).length, 81);
+  assert.equal(Object.keys(before).length, 82);
   assert.equal(before.conversation_memory_fragments!.length, 1);
   const dry = await new AccountReset(db).plan(options),
     closed = await new ClosedAccountRestart(db).plan(options),

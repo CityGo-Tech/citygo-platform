@@ -21,6 +21,7 @@ export type AccountResetPlan = {
 // An inventory, NOT a deletion whitelist. In particular, cascading users would
 // erase priced-attempt snapshots and can break credit/accounting foreign keys.
 const ownedTables = [
+  "account_deletions",
   "user_acquisition",
   "human_support_requests",
   "human_support_replies",
@@ -49,6 +50,7 @@ const ownedTables = [
   "ai_credit_charges",
 ] as const;
 const retained = [
+  "account_deletions",
   "ai_postpay_attempts",
   "credit_postpay_liabilities",
   "credit_postpay_repayments",
@@ -212,6 +214,11 @@ export class AccountReset {
       const blockers: AccountResetBlocker[] = [
         { code: "RESET_APPLY_NOT_IMPLEMENTED", count: 1 },
       ];
+      if (counts.account_deletions)
+        blockers.push({
+          code: "ACCOUNT_DELETION_HISTORY_REQUIRES_REVIEW",
+          count: counts.account_deletions,
+        });
       if (counts.conversation_titles)
         blockers.push({
           code: "CONVERSATION_TITLES_REQUIRE_REVIEW",
