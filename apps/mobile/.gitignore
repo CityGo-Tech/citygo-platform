@@ -1,0 +1,10 @@
+android/
+ios/
+.expo/
+dist/
+*.apk
+*.aab
+*.keystore
+*.jks
+*.p12
+local.properties
