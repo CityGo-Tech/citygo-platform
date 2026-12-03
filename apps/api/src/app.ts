@@ -12,7 +12,11 @@ import {
 import { registerBalanceHistoryApi } from "./balance-history.js";
 import { registerConversationExport } from "./conversation-export.js";
 import { registerAssistantContext } from "./assistant-context.js";
-import Fastify from "fastify";
+import Fastify, {
+  type FastifyRequest,
+  type RouteHandlerMethod,
+  type RouteShorthandOptions,
+} from "fastify";
 import { registerResultDiscussionApi } from "./result-discussion.js";
 import { registerConversationMessageSearch } from "./conversation-message-search.js";
 import { registerConversationTitles } from "./conversation-titles.js";
@@ -32,6 +36,7 @@ import {
   changePasswordSchema,
   changeRoleSchema,
   messageIdSchema,
+  messengerProviderSchema,
   setMessageFavoriteSchema,
   favoriteMessagesQuerySchema,
   conversationStartSchema,
@@ -62,6 +67,7 @@ import {
   type AiPolicy,
   type AiRouting,
   type HousingStorageLimits,
+  type MessengerProvider,
 } from "@citygo/contracts";
 import {
   Repository,
@@ -109,6 +115,7 @@ import {
   LegacyCompletedChargeRecovery,
 } from "./ai-credit-recovery.js";
 import { registerSyntheticHousingApi } from "./housing.js";
+import { registerHousingWorkspaceApi } from "./housing-workspace.js";
 import { registerPersonalPlanApi } from "./personal-plan.js";
 import { registerPlanChecklistApi } from "./plan-checklist.js";
 import { registerHumanSupportApi } from "./human-support.js";
@@ -130,6 +137,7 @@ import {
 import {
   PaymentNotificationInbox,
   PAYMENT_NOTIFICATION_PATH,
+  MAX_TEST_PAYMENT_NOTIFICATION_PATH,
   registerPaymentNotifications,
 } from "./payment-notifications.js";
 import {
@@ -157,6 +165,13 @@ import {
 } from "./phone-verification.js";
 import { registerAccountProfile } from "./account-profile.js";
 import { registerAdminPhoneContacts } from "./admin-phone-contacts.js";
+import { registerMiniAppLaunch } from "./mini-app-launch/http.js";
+import { registerMessengerAccounts } from "./mini-app-launch/account.js";
+import { registerMiniAppFunnel } from "./mini-app-funnel.js";
+import {
+  registerTelegramStarsTest,
+  TELEGRAM_STARS_TEST_WEBHOOK_PATH,
+} from "./telegram-stars/http.js";
 import {
   registerCustomerObservability,
   serializeRequestLog,
@@ -179,9 +194,34 @@ export async function buildApp(options: {
   passwordRecoveryDelivery?: PasswordRecoveryEmailDelivery;
   phoneVerificationDelivery?: PhoneVerificationDelivery;
   modeProviders?: ModeProviders;
+  syntheticMiniAppChat?: boolean;
+  syntheticMaxPayments?: boolean;
+  telegramStarsTest?: Omit<
+    Parameters<typeof registerTelegramStarsTest>[1],
+    "actor" | "onPaid"
+  >;
 }) {
   const drain = options.drain ?? new ApiDrain();
   const config = options.config ?? readConfig();
+  const syntheticMaxPayments = options.syntheticMaxPayments === true;
+  if (
+    syntheticMaxPayments &&
+    (config.NODE_ENV !== "test" ||
+      options.testing !== true ||
+      config.YOOKASSA_MODE !== "test" ||
+      !options.paymentClient ||
+      !options.refundClient)
+  )
+    throw new Error("MAX test payments require the isolated payment harness");
+  const syntheticPaymentBrowserOrigin = "http://localhost:3000";
+  if (
+    options.telegramStarsTest &&
+    (config.NODE_ENV !== "test" || options.testing !== true)
+  ) {
+    throw new Error(
+      "Telegram Stars fixtures require the isolated test harness",
+    );
+  }
   const postpayMode = config.AI_CUSTOMER_BILLING_MODE === "postpay_actual_v1";
   if (
     options.postpayReconcileScheduler &&
@@ -196,6 +236,18 @@ export async function buildApp(options: {
   )
     throw new Error(
       "Synthetic mode adapters require the isolated test harness",
+    );
+  if (
+    options.syntheticMiniAppChat &&
+    (config.NODE_ENV !== "test" ||
+      options.testing !== true ||
+      config.AI_ASSISTANT_MODES !== "enabled" ||
+      !options.modeProviders?.maximum ||
+      !options.modeProviders.balanced ||
+      !options.modeProviders.minimum)
+  )
+    throw new Error(
+      "Synthetic mini app chat requires three test mode adapters",
     );
   if (
     (options.emailRegistrationDelivery ||
@@ -516,7 +568,9 @@ export async function buildApp(options: {
   };
   await app.register(cookie);
   await app.register(cors, {
-    origin: config.WEB_ORIGIN,
+    origin: syntheticMaxPayments
+      ? [config.WEB_ORIGIN, syntheticPaymentBrowserOrigin]
+      : config.WEB_ORIGIN,
     credentials: true,
     exposedHeaders: [CONTRACT_VERSION_HEADER, REQUEST_ID_HEADER],
   });
@@ -546,11 +600,12 @@ export async function buildApp(options: {
   const dummyHash = hashPassword(randomUUID());
   const bearer = (authorization?: string) =>
     authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
-  async function authenticate(
-    request: {
-      headers: { authorization?: string };
-      cookies: Record<string, string | undefined>;
-    },
+  type SessionRequest = {
+    headers: { authorization?: string };
+    cookies: Record<string, string | undefined>;
+  };
+  async function authenticateSession(
+    request: SessionRequest,
     allowPasswordChange = false,
     allowConsentRecovery = false,
   ) {
@@ -577,10 +632,26 @@ export async function buildApp(options: {
         "SERVICE_CONSENT_REQUIRED",
       );
     return {
-      ...account,
-      serviceConsentRequired: consent.serviceConsentRequired,
-      currentAiConsentRequired: consent.currentAiConsentRequired,
+      account: {
+        ...account,
+        serviceConsentRequired: consent.serviceConsentRequired,
+        currentAiConsentRequired: consent.currentAiConsentRequired,
+      },
+      messengerProvider: user.messengerProvider,
     };
+  }
+  async function authenticate(
+    request: SessionRequest,
+    allowPasswordChange = false,
+    allowConsentRecovery = false,
+  ) {
+    return (
+      await authenticateSession(
+        request,
+        allowPasswordChange,
+        allowConsentRecovery,
+      )
+    ).account;
   }
   async function authenticateAdmin(
     request: Parameters<typeof authenticate>[0],
@@ -596,13 +667,16 @@ export async function buildApp(options: {
       .header("X-Content-Type-Options", "nosniff")
       .header("Cache-Control", "no-store");
     if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return;
-    // One exact machine-only webhook. It cannot authenticate browser writes;
-    // the handler rejects Cookie/Origin/Authorization and only queues ID hints.
+    // Exact machine-only webhook routes use their own payment verification.
     if (
-      config.YOOKASSA_MODE === "live" &&
-      paymentClient &&
       request.method === "POST" &&
-      request.url === PAYMENT_NOTIFICATION_PATH &&
+      ((config.YOOKASSA_MODE === "live" &&
+        paymentClient &&
+        request.url === PAYMENT_NOTIFICATION_PATH) ||
+        (syntheticMaxPayments &&
+          request.url === MAX_TEST_PAYMENT_NOTIFICATION_PATH) ||
+        (options.telegramStarsTest &&
+          request.url === TELEGRAM_STARS_TEST_WEBHOOK_PATH)) &&
       request.headers.origin === undefined &&
       request.headers.cookie === undefined &&
       request.headers.authorization === undefined
@@ -611,7 +685,11 @@ export async function buildApp(options: {
     // Cookie-authenticated writes must be same-origin. Native clients use bearer sessions.
     if (
       request.headers.origin
-        ? request.headers.origin !== config.WEB_ORIGIN
+        ? request.headers.origin !== config.WEB_ORIGIN &&
+          !(
+            syntheticMaxPayments &&
+            request.headers.origin === syntheticPaymentBrowserOrigin
+          )
         : !bearer(request.headers.authorization) &&
           request.headers["x-citygo-client"] !== "native"
     ) {
@@ -716,6 +794,29 @@ export async function buildApp(options: {
       );
       if (acquisitionMigration.rows.length !== 1)
         throw new Error("Pending landing attribution migration");
+      const messengerMigration = await options.db.query(
+        "select name from citygo_migrations where name='0051_messenger_accounts.sql'",
+      );
+      if (messengerMigration.rows.length !== 1)
+        throw new Error("Pending messenger accounts migration");
+      await options.db.query(
+        "select provider,subject,user_id from messenger_accounts limit 0",
+      );
+      await options.db.query(
+        "select provider,fingerprint,expires_at from messenger_launch_consumptions limit 0",
+      );
+      await options.db.query("select messenger_provider from sessions limit 0");
+      const housingWorkspaceMigration = await options.db.query(
+        "select name from citygo_migrations where name='0052_housing_workspace.sql'",
+      );
+      if (housingWorkspaceMigration.rows.length !== 1)
+        throw new Error("Pending housing workspace migration");
+      await options.db.query(
+        "select user_id,revision,thread_id,situation,city,commute,budget_rub,request_id,updated_at from housing_workspace_plans limit 0",
+      );
+      await options.db.query(
+        "select user_id,revision,plan_revision,selected,payment_checked,request_id,updated_at from housing_workspace_checklists limit 0",
+      );
       await options.db.query(
         "select landing_attribution from email_registrations limit 0",
       );
@@ -845,12 +946,34 @@ export async function buildApp(options: {
       authenticate,
       limits: options.syntheticPermissions,
     });
+  const funnel = registerMiniAppFunnel(app, options.db);
   const topups = registerPaymentTopups(app, {
     db: options.db,
     config,
     client: paymentClient,
     authenticate,
+    authenticateCreate: async (request) => {
+      const { account, messengerProvider } = await authenticateSession(request);
+      if (messengerProvider || syntheticMaxPayments)
+        throw new DomainError(403, "Пополнение через эту сессию недоступно.");
+      return account;
+    },
     authenticateReconciliation: (request) => authenticate(request, false, true),
+    onMaxTestPayment: syntheticMaxPayments
+      ? () => funnel("max", "payment_confirmed")
+      : undefined,
+    authenticateMaxTest: syntheticMaxPayments
+      ? async (request) => {
+          const { account, messengerProvider } =
+            await authenticateSession(request);
+          if (messengerProvider !== "max")
+            throw new DomainError(
+              403,
+              "Войдите через MAX для тестового пополнения.",
+            );
+          return account;
+        }
+      : undefined,
   });
   registerPaymentAdmission(app, {
     admission: paymentAdmission,
@@ -871,10 +994,14 @@ export async function buildApp(options: {
     authenticate,
     authenticateReconciliation: (request) => authenticate(request, false, true),
   });
-  if (paymentClient && refundClient && config.YOOKASSA_MODE === "live") {
+  if (
+    paymentClient &&
+    refundClient &&
+    (config.YOOKASSA_MODE === "live" || syntheticMaxPayments)
+  ) {
     const refundJournal = new PaymentRefunds(options.db);
     const inbox = new PaymentNotificationInbox(options.db, {
-      mode: "live",
+      mode: syntheticMaxPayments ? "test" : "live",
       merchantId: config.YOOKASSA_SHOP_ID!,
       reconcile: async (item) => {
         if (item.kind === "payment") {
@@ -907,30 +1034,103 @@ export async function buildApp(options: {
           : "retry";
       },
     });
-    registerPaymentNotifications(app, inbox);
-    registerPaymentReconciliation(app, {
-      admission: paymentAdmission!,
+    registerPaymentNotifications(
+      app,
       inbox,
-      drain,
-      testing: options.testing === true,
-      scheduler: options.paymentReconcileScheduler,
-    });
+      syntheticMaxPayments
+        ? MAX_TEST_PAYMENT_NOTIFICATION_PATH
+        : PAYMENT_NOTIFICATION_PATH,
+    );
+    if (!syntheticMaxPayments)
+      registerPaymentReconciliation(app, {
+        admission: paymentAdmission!,
+        inbox,
+        drain,
+        testing: options.testing === true,
+        scheduler: options.paymentReconcileScheduler,
+      });
     // This bounded manual settlement drain remains usable when checkout or
     // background reconciliation is closed. The separate API lifecycle above
     // requires its explicit shared DB flag/lease, never Worker DB privileges.
     app.post(
-      "/v1/admin/payments/notifications/reconcile",
+      syntheticMaxPayments
+        ? MAX_TEST_PAYMENT_NOTIFICATION_PATH + "/process"
+        : "/v1/admin/payments/notifications/reconcile",
       {
         config: { rateLimit: { max: 5, timeWindow: 60_000 } },
       },
       async (request) => {
         await authenticateAdmin(request, true);
+        if (syntheticMaxPayments) {
+          z.strictObject({}).parse(request.body);
+          return inbox.processPending();
+        }
         const command = z
           .strictObject({ limit: z.number().int().min(1).max(25).default(10) })
           .parse(request.body);
         return inbox.processPending(command.limit);
       },
     );
+  }
+  registerMiniAppLaunch(app, {
+    telegramToken: config.TELEGRAM_MINI_APP_BOT_TOKEN,
+    maxToken: config.MAX_MINI_APP_BOT_TOKEN,
+  });
+  registerMessengerAccounts(app, {
+    db: options.db,
+    tokens: {
+      telegram: config.TELEGRAM_MINI_APP_BOT_TOKEN,
+      max: config.MAX_MINI_APP_BOT_TOKEN,
+    },
+    actor: async (request) => {
+      const user = await authenticate(request);
+      const token =
+        bearer(request.headers.authorization) ?? request.cookies[sessionName];
+      return {
+        id: user.id,
+        email: user.email,
+        sessionTokenHash: tokenHash(token!),
+      };
+    },
+    hasSession: async (request) => {
+      const token =
+        bearer(request.headers.authorization) ?? request.cookies[sessionName];
+      return !!(token && (await repo.session(tokenHash(token))));
+    },
+    setSession: (reply, token) => {
+      reply.setCookie(sessionName, token, cookieOptions);
+    },
+    onSignIn: (provider, request) =>
+      funnel(provider, "sign_in_confirmed", request),
+  });
+  if (options.telegramStarsTest) {
+    registerTelegramStarsTest(app, {
+      ...options.telegramStarsTest,
+      onPaid: () => funnel("telegram", "payment_confirmed"),
+      actor: async (request) => {
+        const { account, messengerProvider } =
+          await authenticateSession(request);
+        if (messengerProvider !== "telegram") {
+          throw new DomainError(
+            403,
+            "Войдите через Telegram для тестовой оплаты",
+          );
+        }
+        const token =
+          bearer(request.headers.authorization) ?? request.cookies[sessionName];
+        const { rows } = await options.db.query<{ subject: string }>(
+          `select m.subject::text from sessions s
+           join messenger_accounts m on m.user_id=s.user_id and m.provider=s.messenger_provider
+           where s.token_hash=$1 and s.user_id=$2 and s.messenger_provider='telegram'
+             and s.expires_at>statement_timestamp()`,
+          [tokenHash(token!), account.id],
+        );
+        const telegramUserId = rows[0]?.subject;
+        if (!telegramUserId)
+          throw new DomainError(401, "Войдите снова через Telegram");
+        return { userId: account.id, telegramUserId };
+      },
+    });
   }
   registerEmailRegistration(app, {
     db: options.db,
@@ -983,10 +1183,24 @@ export async function buildApp(options: {
     delivery:
       options.phoneVerificationDelivery ?? configuredPhoneDelivery(config),
     context: async (request) => {
-      const user = await authenticate(request);
+      const { account, messengerProvider } = await authenticateSession(request);
+      const routeProvider = (
+        request.params as { provider?: unknown } | undefined
+      )?.provider;
+      const provider =
+        routeProvider === undefined
+          ? undefined
+          : messengerProviderSchema.parse(routeProvider);
       const token =
         bearer(request.headers.authorization) ?? request.cookies[sessionName];
-      return { userId: user.id, sessionTokenHash: tokenHash(token!) };
+      return {
+        userId: account.id,
+        sessionTokenHash: tokenHash(token!),
+        // MAX is status-only, including when a MAX-issued session opens
+        // the ordinary Web route or switches to the Telegram route.
+        phoneVerificationAllowed:
+          provider !== "max" && messengerProvider !== "max",
+      };
     },
   });
   registerAccountProfile(app, {
@@ -1268,6 +1482,15 @@ export async function buildApp(options: {
   });
   registerPersonalPlanApi(app, { db: options.db, authenticate });
   registerPlanChecklistApi(app, { db: options.db, authenticate });
+  registerHousingWorkspaceApi(app, {
+    db: options.db,
+    authenticate: async (request) => {
+      const { account, messengerProvider } = await authenticateSession(request);
+      return { id: account.id, messengerProvider };
+    },
+    onSaved: (request, provider) => () =>
+      funnel(provider ?? null, "step_saved", request),
+  });
   registerBalanceHistoryApi(app, {
     db: options.db,
     context: async (request) => {
@@ -1403,23 +1626,85 @@ export async function buildApp(options: {
       input.plan,
     );
   });
-  app.post(
-    "/v1/threads/:id/messages",
+  const miniAppChat = "/v1/mini-apps/:provider";
+  const miniAppMessages = `${miniAppChat}/threads/:id/messages`;
+  const miniAppScope = z.object({ provider: messengerProviderSchema });
+  const miniAppRequest = miniAppScope.extend({
+    id: conversationIdSchema,
+    requestId: chatInputSchema.shape.requestId,
+  });
+  const syntheticMiniAppAdapters = new Set(
+    Object.values(options.modeProviders ?? {}),
+  );
+  const miniAppChatAvailable = options.syntheticMiniAppChat === true;
+  const sameMiniAppProvider = (
+    session: MessengerProvider | null,
+    provider: MessengerProvider,
+  ) => session === null || session === provider;
+  function miniAppChatForbidden(): never {
+    throw new DomainError(
+      403,
+      "Отправка сообщений из мини-приложения пока недоступна.",
+    );
+  }
+  app.get(`${miniAppChat}/chat`, async (request) => {
+    const { provider } = miniAppScope.parse(request.params);
+    const { messengerProvider } = await authenticateSession(request);
+    return {
+      available:
+        miniAppChatAvailable &&
+        sameMiniAppProvider(messengerProvider, provider),
+    };
+  });
+  app.get(`${miniAppMessages}/:requestId`, async (request) => {
+    const { provider, id, requestId } = miniAppRequest.parse(request.params);
+    const { account, messengerProvider } = await authenticateSession(request);
+    if (!sameMiniAppProvider(messengerProvider, provider))
+      miniAppChatForbidden();
+    return { status: await repo.chatRequestStatus(account.id, id, requestId) };
+  });
+
+  async function authenticateChat(request: FastifyRequest) {
+    const { account, messengerProvider } = await authenticateSession(request);
+    const provider =
+      (request.params as { provider?: unknown }).provider === undefined
+        ? null
+        : miniAppScope.parse(request.params).provider;
+    if (provider) {
+      if (
+        !miniAppChatAvailable ||
+        !sameMiniAppProvider(messengerProvider, provider)
+      )
+        miniAppChatForbidden();
+    } else if (messengerProvider !== null) {
+      // Existing Web auth retains its own access. Telegram/MAX credentials
+      // cannot enable dispatch simply by addressing the regular chat URL.
+      miniAppChatForbidden();
+    }
+    return { account, mini: provider !== null, provider };
+  }
+  function registerChatSend(
+    route: RouteShorthandOptions,
+    sendChatMessage: RouteHandlerMethod,
+  ) {
+    app.post("/v1/threads/:id/messages", route, sendChatMessage);
+    app.post(miniAppMessages, route, sendChatMessage);
+  }
+  registerChatSend(
     {
       bodyLimit: 2 * 1024 * 1024,
       preParsing: async (request, _reply, payload) => {
-        await drain.run(() => authenticate(request));
+        await drain.run(() => authenticateChat(request));
         return payload;
       },
-      config: {
-        rateLimit: {
-          max: 20,
-          timeWindow: "1 minute",
-        },
-      },
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
     },
     async (request, reply) => {
-      const user = await authenticate(request);
+      const {
+        account: user,
+        mini,
+        provider: funnelProvider,
+      } = await authenticateChat(request);
       const threadId = questParams.parse(request.params).id;
       const input = chatInputSchema.parse(request.body);
       if (
@@ -1460,6 +1745,8 @@ export async function buildApp(options: {
           "AI пока недоступен. Администратору нужно проверить выбранного провайдера и настройки сервера.",
           "AI_UNAVAILABLE",
         );
+      if (mini && !syntheticMiniAppAdapters.has(provider))
+        miniAppChatForbidden();
       if (input.policyId !== aiPolicy.id)
         throw new DomainError(
           409,
@@ -1635,6 +1922,11 @@ export async function buildApp(options: {
       const reserveAttempt = async () => {
         signal.throwIfAborted();
         try {
+          if (mini && attemptNumber > 0)
+            throw new DomainError(
+              409,
+              "Для одного сообщения разрешена только одна попытка ответа. Обновите диалог.",
+            );
           if (attemptNumber > 0 && content.length > 0)
             throw new DomainError(409, "Повтор после начала ответа запрещён.");
           creditHoldId = await repo.reserveAiAttempt({
@@ -1872,6 +2164,8 @@ export async function buildApp(options: {
             );
           });
         }
+        if (!routing.human)
+          await funnel(funnelProvider, "answer_succeeded", request);
         send({ type: "done", messageId });
       } catch (error) {
         if (error instanceof RouterAIInsufficientFundsError) {

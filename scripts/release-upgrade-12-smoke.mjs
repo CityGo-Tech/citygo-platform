@@ -1,6 +1,6 @@
 // Only the disposable pilot harness, before its API/Worker starts. This is not
 // production rollback tooling: the harness already owns an empty current DB.
-// Rehearsing 12→50 here does not authorize any production release or alter the
+// Rehearsing 12→52 here does not authorize any production release or alter the
 // separately pinned historical 12→18 controller profile and approvals.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -22,6 +22,45 @@ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const userId = 900012;
 const authSubject = "upgrade12-disposable-fixture";
 const holdId = "00000000-0000-4000-8000-000000120004";
+
+// Compare the v12 values independently of columns intentionally added later.
+// Their expected defaults must be checked separately on the upgraded rows.
+const preserved = [
+  ["users", "id", "-'username'-'role'-'must_change_password'"],
+  ["user_credentials", "user_id"],
+  ["sessions", "user_id", "-'messenger_provider'"],
+  ["relocation_profiles", "user_id"],
+  ["questionnaire_answers", "user_id"],
+  ["relocation_plans", "user_id"],
+  ["user_quests", "user_id"],
+  ["xp_events", "user_id"],
+  ["agent_threads", "user_id", "-'conversation_agent_key'"],
+  ["messages", "thread_id", "", "select id from agent_threads"],
+  ["r1_housing_briefs", "user_id"],
+  ["r1_housing_commands", "user_id"],
+  [
+    "r1_housing_brief_revisions",
+    "brief_id",
+    "",
+    "select id from r1_housing_briefs",
+  ],
+  ["ai_consents", "user_id"],
+  ["ai_credit_accounts", "user_id", "-'billing_review_required'"],
+  ["ai_credit_entries", "user_id"],
+];
+export const upgrade12PreservedSnapshotSql = `select jsonb_build_object(${preserved
+  .map(([table, field, excluded = "", ownerQuery]) => {
+    const projection = `to_jsonb(t)${excluded}`;
+    const owner = ownerQuery
+      ? `in (${ownerQuery} where user_id=${userId})`
+      : `=${userId}`;
+    return `'${table}',(select jsonb_agg(${projection} order by (${projection})::text)
+              from ${table} t where ${field} ${owner})`;
+  })
+  .join(",")})::text as snapshot`;
+
+export const upgrade12LegacySessionOriginSql = `select bool_and(messenger_provider is null) as unscoped
+  from sessions where user_id=${userId}`;
 
 export async function releaseUpgrade12Smoke({
   project,
@@ -152,6 +191,8 @@ export async function releaseUpgrade12Smoke({
       "0048_native_search_postpay.sql",
       "0049_native_search_production.sql",
       "0050_landing_attribution.sql",
+      "0051_messenger_accounts.sql",
+      "0052_housing_workspace.sql",
     ],
   );
   const expectedJournal = migrations.map(({ name }) => ({
@@ -187,6 +228,25 @@ export async function releaseUpgrade12Smoke({
     drop function citygo_guard_registration_attribution();
     alter table email_registrations drop column landing_attribution;
     drop function citygo_valid_landing_attribution(jsonb);
+    -- 0052 can be rewound only while the disposable fixture has no housing results.
+    do $$ begin
+      if exists(select 1 from housing_workspace_plans)
+        or exists(select 1 from housing_workspace_checklists) then
+        raise exception 'Housing workspace history cannot be rewound';
+      end if;
+    end $$;
+    drop table housing_workspace_checklists,housing_workspace_plans;
+    -- 0051 can be rewound only while this owned synthetic fixture has no messenger history.
+    do $$ begin
+      if exists(select 1 from messenger_accounts)
+        or exists(select 1 from messenger_launch_consumptions)
+        or exists(select 1 from sessions where messenger_provider is not null) then
+        raise exception 'Messenger account history cannot be rewound';
+      end if;
+    end $$;
+    alter table sessions drop column messenger_provider;
+    drop table messenger_launch_consumptions,messenger_accounts;
+    drop function citygo_guard_messenger_launch_consumption();
     -- 0047 private memory may be rewound only while this fixture cache is empty.
     do $$ begin
       if exists(select 1 from conversation_memory_fragments) then
@@ -442,7 +502,7 @@ export async function releaseUpgrade12Smoke({
     delete from citygo_migrations where name in (
       '0013_account_access.sql','0014_citygo_credit.sql','0015_yookassa_orders.sql',
       '0016_npd_receipts.sql','0017_credit_source_lots.sql','0018_payment_refunds.sql',
-      '0019_yookassa_live_orders.sql','0020_ai_budget_provider_balance.sql','0021_payment_notifications.sql','0022_payment_admission.sql','0023_payment_receipt_snapshots.sql','0024_ai_credit_overdraft.sql','0025_assistant_conversations.sql','0026_email_registration.sql','0027_phone_verification.sql','0028_password_recovery.sql','0029_personal_plan.sql','0030_service_consents.sql','0031_account_email_confirmation.sql','0032_phone_contact_bindings.sql','0033_ai_request_modes.sql','0034_gigachat_request_fees.sql','0035_ai_request_consent_bases.sql','0036_protected_phone_contacts.sql','0037_human_support_requests.sql','0038_manual_personal_plan.sql','0039_plan_checklists.sql','0040_human_support_replies.sql','0041_personal_plan_history.sql','0042_human_support_reads.sql','0043_balance_history.sql','0044_conversation_titles.sql','0045_ai_balance_request_cost_limit.sql','0046_postpay_actual.sql','0047_conversation_memory.sql','0048_native_search_postpay.sql','0049_native_search_production.sql','0050_landing_attribution.sql');
+      '0019_yookassa_live_orders.sql','0020_ai_budget_provider_balance.sql','0021_payment_notifications.sql','0022_payment_admission.sql','0023_payment_receipt_snapshots.sql','0024_ai_credit_overdraft.sql','0025_assistant_conversations.sql','0026_email_registration.sql','0027_phone_verification.sql','0028_password_recovery.sql','0029_personal_plan.sql','0030_service_consents.sql','0031_account_email_confirmation.sql','0032_phone_contact_bindings.sql','0033_ai_request_modes.sql','0034_gigachat_request_fees.sql','0035_ai_request_consent_bases.sql','0036_protected_phone_contacts.sql','0037_human_support_requests.sql','0038_manual_personal_plan.sql','0039_plan_checklists.sql','0040_human_support_replies.sql','0041_personal_plan_history.sql','0042_human_support_reads.sql','0043_balance_history.sql','0044_conversation_titles.sql','0045_ai_balance_request_cost_limit.sql','0046_postpay_actual.sql','0047_conversation_memory.sql','0048_native_search_postpay.sql','0049_native_search_production.sql','0050_landing_attribution.sql','0051_messenger_accounts.sql','0052_housing_workspace.sql');
     commit`);
 
   psql(`begin;
@@ -488,39 +548,7 @@ export async function releaseUpgrade12Smoke({
     insert into ai_credit_entries(user_id,operation_id,kind,amount_micros)
       values(${userId},'${holdId}','hold',75000000);
     commit`);
-  const preserved = [
-    ["users", "id", "-'username'-'role'-'must_change_password'"],
-    ["user_credentials", "user_id"],
-    ["sessions", "user_id"],
-    ["relocation_profiles", "user_id"],
-    ["questionnaire_answers", "user_id"],
-    ["relocation_plans", "user_id"],
-    ["user_quests", "user_id"],
-    ["xp_events", "user_id"],
-    ["agent_threads", "user_id", "-'conversation_agent_key'"],
-    ["messages", "thread_id", "", "select id from agent_threads"],
-    ["r1_housing_briefs", "user_id"],
-    ["r1_housing_commands", "user_id"],
-    [
-      "r1_housing_brief_revisions",
-      "brief_id",
-      "",
-      "select id from r1_housing_briefs",
-    ],
-    ["ai_consents", "user_id"],
-    ["ai_credit_accounts", "user_id", "-'billing_review_required'"],
-    ["ai_credit_entries", "user_id"],
-  ];
-  const snapshot = () =>
-    psql(
-      `select jsonb_build_object(${preserved
-        .map(
-          ([table, field, excluded = "", ownerQuery]) =>
-            `'${table}',(select jsonb_agg(to_jsonb(t)${excluded} order by to_jsonb(t)::text)
-              from ${table} t where ${field} ${ownerQuery ? `in (${ownerQuery} where user_id=${userId})` : `=${userId}`})`,
-        )
-        .join(",")})::text`,
-    );
+  const snapshot = () => psql(upgrade12PreservedSnapshotSql);
   const before = snapshot();
   const aclSnapshot = () =>
     psql(`select jsonb_build_object(
@@ -634,6 +662,11 @@ export async function releaseUpgrade12Smoke({
     "Preserve actual 12-era data, IDs and history",
   );
   assert.equal(
+    psql(upgrade12LegacySessionOriginSql),
+    "t",
+    "Existing sessions remain ordinary CityGo sessions after the upgrade",
+  );
+  assert.equal(
     psql(
       `select conversation_agent_key is null from agent_threads where user_id=${userId}`,
     ),
@@ -740,6 +773,6 @@ export async function releaseUpgrade12Smoke({
   assertClosedPaymentAdmission(psql);
   assertPaymentAdmissionAcls(psql);
   console.log(
-    "Exact synthetic 12→50 rehearsal passed: current migrations + ACLs, late-grants transactional rollback, preserved 12-era data and legacy conversation, conservative source backfill, empty pending-email/contact/private-memory schema and unbound phone policy, restricted runtime roles; closed checkout, no production authorization, deploy or provider calls",
+    "Exact synthetic 12→52 rehearsal passed: current migrations + ACLs, late-grants transactional rollback, preserved 12-era data and legacy conversation, conservative source backfill, empty pending-email/contact/private-memory schema and unbound phone policy, restricted runtime roles; closed checkout, no production authorization, deploy or provider calls",
   );
 }

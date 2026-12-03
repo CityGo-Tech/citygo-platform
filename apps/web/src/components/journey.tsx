@@ -8,6 +8,7 @@ import type {
   ConversationFilters,
   Quest,
   AiModeId,
+  MessengerProvider,
 } from "@citygo/contracts";
 import { chatTextProblem } from "@citygo/contracts";
 import { ChatTextarea } from "./chat-textarea";
@@ -44,7 +45,35 @@ const stateLabels: Record<Quest["state"], string> = {
 };
 export type JourneyProps = {
   headerNavigationId?: string;
+  miniAppNavigation?: {
+    provider: MessengerProvider;
+    registerBack: (handler: (() => boolean) | null) => void;
+    onMessenger: () => void;
+    onLogout: (trigger: HTMLButtonElement) => void;
+    onReceipts?: () => void;
+    onTelegramStars?: () => void;
+    housingCriteria?: { commute: string; budgetRub: number | null };
+  };
+  miniChat?: {
+    available: boolean;
+    offline: boolean;
+    recovery?: {
+      status:
+        | "unchecked"
+        | "checking"
+        | "missing"
+        | "running"
+        | "complete"
+        | "interrupted";
+      canRetry: boolean;
+      canDismiss: boolean;
+      onCheck: () => void;
+      onRetry: () => void;
+      onDismiss: () => void;
+    };
+  };
   workspaceRequest?: { tab: string; sequence: number } | null;
+  profileRevision?: number;
   onWorkspaceRequestHandled?: (sequence: number) => void;
   onNavigateWorkspace?: () => void;
   board: Dashboard;

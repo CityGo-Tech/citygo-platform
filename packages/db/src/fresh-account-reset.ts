@@ -7,6 +7,8 @@ import { DomainError } from "./errors.js";
 // This inventory is deliberately not discovered into a deletion list.
 const tables = [
   "user_acquisition",
+  "messenger_accounts",
+  "messenger_launch_consumptions",
   "human_support_requests",
   "human_support_replies",
   "human_support_reads",
@@ -16,6 +18,8 @@ const tables = [
   "personal_plan_checklists",
   "personal_plan_item_history",
   "personal_plan_items",
+  "housing_workspace_plans",
+  "housing_workspace_checklists",
   "password_recovery_challenges",
   "account_email_confirmation_challenges",
   "account_email_verifications",
@@ -122,6 +126,9 @@ const protectedAdmission = [
   "payment_admission_reconciliation_events",
 ] as const;
 const protectedEmpty = [
+  "messenger_accounts",
+  "housing_workspace_plans",
+  "housing_workspace_checklists",
   "human_support_requests",
   "human_support_replies",
   "human_support_reads",
@@ -137,6 +144,7 @@ const protectedEmpty = [
   ...protectedDebt,
 ] as const;
 const preserved = [
+  "messenger_launch_consumptions",
   "service_consent_events",
   "phone_verification_challenges",
   "phone_verification_control",
@@ -443,6 +451,11 @@ async function inspect(tx: Sql, options: Options) {
     blockers.push({ code: "EXPECTED_USER_COUNT_MISMATCH", count: 1 });
   if (options.maintenanceConfirmed !== true)
     blockers.push({ code: "MAINTENANCE_NOT_CONFIRMED", count: 1 });
+  if (snapshot.counts.messenger_accounts)
+    blockers.push({
+      code: "MESSENGER_ACCOUNTS_REQUIRE_REVIEW",
+      count: snapshot.counts.messenger_accounts,
+    });
   const verificationHistoryCount = [
     "service_consent_events",
     "account_email_verifications",
@@ -465,6 +478,14 @@ async function inspect(tx: Sql, options: Options) {
         snapshot.counts.personal_plan_items! +
         snapshot.counts.personal_plan_checklists! +
         snapshot.counts.personal_plan_item_history!,
+    });
+  const housingHistory =
+    snapshot.counts.housing_workspace_plans! +
+    snapshot.counts.housing_workspace_checklists!;
+  if (housingHistory)
+    blockers.push({
+      code: "HOUSING_WORKSPACE_HISTORY_REQUIRES_REVIEW",
+      count: housingHistory,
     });
   if (snapshot.counts.password_recovery_challenges)
     blockers.push({

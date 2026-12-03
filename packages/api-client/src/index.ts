@@ -22,6 +22,23 @@ import {
   personalPlanExportSchema,
   conversationExportSchema,
 } from "@citygo/contracts";
+import {
+  linkMessengerResponseSchema,
+  messengerLinksResponseSchema,
+  messengerProviderSchema,
+  miniAppChatCapabilitySchema,
+  miniAppChatStatusSchema,
+  miniAppSignInResponseSchema,
+  prepareMessengerLinkResponseSchema,
+  type MessengerProvider,
+} from "@citygo/contracts";
+import {
+  createdTelegramStarsOrderSchema,
+  createTelegramStarsOrderInputSchema,
+  telegramStarsOrderResponseSchema,
+  telegramStarsOrderSchema,
+  telegramStarsSnapshotSchema,
+} from "@citygo/contracts";
 export {
   createPersonalPlanHistoryResource,
   type PlanHistoryState,
@@ -40,6 +57,13 @@ import {
   type SavePlanChecklist,
 } from "@citygo/contracts";
 import {
+  housingWorkspaceSchema,
+  saveHousingPlanSchema,
+  saveHousingChecklistSchema,
+  type SaveHousingPlan,
+  type SaveHousingChecklist,
+} from "@citygo/contracts";
+import {
   accountUserResponseSchema,
   adminOverviewResponseSchema,
   adminUsersResponseSchema,
@@ -50,6 +74,8 @@ import {
   aiModeSelectionSchema,
   createTopupSchema,
   topupOrderSchema,
+  maxTopupListSchema,
+  maxTopupOrderSchema,
   aiControlResponseSchema,
   aiRoutingResponseSchema,
   apiErrorResponseSchema,
@@ -319,12 +345,15 @@ export function createClient(
       op.finish();
     }
   }
-  async function paymentRequest(
+  async function paymentRequest<
+    T extends { orderId: string; amountKopeks: number },
+  >(
+    schema: ResponseSchema<T>,
     path: string,
     expected: { orderId?: string; amountKopeks?: number },
     body?: unknown,
   ) {
-    const order = await request(path, topupOrderSchema, body);
+    const order = await request(path, schema, body);
     if (
       (expected.orderId !== undefined &&
         order.orderId.toLowerCase() !== expected.orderId.toLowerCase()) ||
@@ -429,7 +458,150 @@ export function createClient(
       );
     return result;
   }
+  const miniAppPath = (provider: MessengerProvider) =>
+    `/v1/mini-apps/${messengerProviderSchema.parse(provider)}`;
+  const phoneVerificationPath = (provider?: MessengerProvider) =>
+    `${provider === undefined ? "/v1" : miniAppPath(provider)}/phone-verification`;
+  const threadMessagesPath = (threadId: string) =>
+    `/v1/threads/${encodeURIComponent(threadId)}/messages`;
+  const miniAppMessagesPath = (provider: MessengerProvider, threadId: string) =>
+    `${miniAppPath(provider)}/threads/${encodeURIComponent(threadId)}/messages`;
+
+  type ChatStreamArgs = [
+    text: string,
+    requestId: string,
+    onEvent: (event: StreamEvent) => void,
+    signal?: AbortSignal,
+    policyId?: string,
+    creditReservationMode?: "full" | "fixed5_overdraft",
+    mode?: AiModeSelection,
+  ];
+  async function sendStream(
+    path: string,
+    ...[
+      text,
+      requestId,
+      onEvent,
+      signal,
+      policyId,
+      creditReservationMode,
+      mode,
+    ]: ChatStreamArgs
+  ) {
+    const validated = chatMessageTextSchema.safeParse(text);
+    if (!validated.success)
+      throw new ApiError(400, validated.error.issues[0]!.message);
+    // Capture the exact displayed capability before yielding to fetch. No
+    // selection, fallback or retry may change an already submitted request.
+    const selectedMode =
+      mode === undefined ? undefined : aiModeSelectionSchema.parse(mode);
+    const op = operation(
+      limits.streamTimeoutMs,
+      [options.signal?.(), signal],
+      limits.streamIdleTimeoutMs,
+    );
+    let response: Response | undefined;
+    try {
+      response = await fetchResponse(
+        path,
+        op,
+        { text, requestId, policyId, creditReservationMode, ...selectedMode },
+        true,
+      );
+      await checkStatus(response, path, op);
+      if (
+        response.status !== 200 ||
+        mediaType(response) !== "text/event-stream"
+      )
+        throw new ApiError(
+          response.status,
+          "Сервер вернул ответ неподдерживаемого формата",
+          "invalid_content_type",
+        );
+      await readEvents(response, op, limits, onEvent);
+    } catch (error) {
+      throw clientError(error);
+    } finally {
+      cancelBody(response);
+      op.finish();
+    }
+  }
+
   return {
+    miniAppChat: (provider: MessengerProvider) =>
+      request(`${miniAppPath(provider)}/chat`, miniAppChatCapabilitySchema),
+    miniAppChatStatus: (
+      provider: MessengerProvider,
+      threadId: string,
+      requestId: string,
+    ) =>
+      request(
+        `${miniAppMessagesPath(provider, threadId)}/${encodeURIComponent(requestId)}`,
+        miniAppChatStatusSchema,
+      ),
+    miniAppStream: (
+      provider: MessengerProvider,
+      threadId: string,
+      ...args: ChatStreamArgs
+    ) => sendStream(miniAppMessagesPath(provider, threadId), ...args),
+    housingWorkspace: () =>
+      request("/v1/housing/workspace", housingWorkspaceSchema),
+    saveHousingPlan: (input: SaveHousingPlan) =>
+      request(
+        "/v1/housing/workspace/plan",
+        housingWorkspaceSchema,
+        saveHousingPlanSchema.parse(input),
+        "PUT",
+      ),
+    saveHousingChecklist: (input: SaveHousingChecklist) =>
+      request(
+        "/v1/housing/workspace/checklist",
+        housingWorkspaceSchema,
+        saveHousingChecklistSchema.parse(input),
+        "PUT",
+      ),
+    miniAppSignIn: (provider: MessengerProvider, initData: string) =>
+      request(
+        `/v1/mini-apps/${messengerProviderSchema.parse(provider)}/sign-in`,
+        miniAppSignInResponseSchema,
+        { initData },
+      ),
+    prepareMessengerLink: (
+      provider: MessengerProvider,
+      initData: string,
+      password: string,
+    ) =>
+      request(
+        `/v1/mini-apps/${messengerProviderSchema.parse(provider)}/link/prepare`,
+        prepareMessengerLinkResponseSchema,
+        { initData, password },
+      ),
+    linkMessenger: (
+      provider: MessengerProvider,
+      initData: string,
+      userId: string,
+      confirmation: string,
+    ) =>
+      request(
+        `/v1/mini-apps/${messengerProviderSchema.parse(provider)}/link`,
+        linkMessengerResponseSchema,
+        { initData, userId, confirmation },
+      ),
+    messengerLinks: () =>
+      request("/v1/account/messenger-links", messengerLinksResponseSchema),
+    unlinkMessenger: (provider: MessengerProvider) =>
+      request(
+        `/v1/account/messenger-links/${messengerProviderSchema.parse(provider)}`,
+        okResponseSchema,
+        undefined,
+        "DELETE",
+      ),
+    revokeMessengerSessions: (provider: MessengerProvider) =>
+      request(
+        `/v1/account/messenger-links/${messengerProviderSchema.parse(provider)}/revoke`,
+        okResponseSchema,
+        {},
+      ),
     passwordRecoveryPolicy: () =>
       request(
         "/v1/auth/password-recovery-policy",
@@ -603,14 +775,38 @@ export function createClient(
           code,
         }),
       ),
-    phoneVerificationPolicy: () =>
-      request("/v1/phone-verification/policy", phoneVerificationPolicySchema),
+    telegramStars: () =>
+      request("/v1/mini-apps/telegram/stars", telegramStarsSnapshotSchema),
+    createTelegramStarsOrder: (requestId: string) =>
+      request(
+        "/v1/mini-apps/telegram/stars/orders",
+        createdTelegramStarsOrderSchema,
+        createTelegramStarsOrderInputSchema.parse({ requestId }),
+      ),
+    cancelTelegramStarsOrder: (id: string) =>
+      request(
+        `/v1/mini-apps/telegram/stars/orders/${telegramStarsOrderSchema.shape.id.parse(id)}/cancel`,
+        telegramStarsOrderResponseSchema,
+        {},
+      ),
+    refundTelegramStarsOrder: (id: string) =>
+      request(
+        `/v1/mini-apps/telegram/stars/orders/${telegramStarsOrderSchema.shape.id.parse(id)}/refund`,
+        telegramStarsOrderResponseSchema,
+        {},
+      ),
+    phoneVerificationPolicy: (miniAppProvider?: MessengerProvider) =>
+      request(
+        `${phoneVerificationPath(miniAppProvider)}/policy`,
+        phoneVerificationPolicySchema,
+      ),
     beginPhoneVerification: async (
       phone: string,
       expectedDeliveryProvider: "sms_ru" | "prosto_sms",
+      miniAppProvider?: MessengerProvider,
     ) =>
       request(
-        "/v1/phone-verification/start",
+        `${phoneVerificationPath(miniAppProvider)}/start`,
         phoneVerificationChallengeSchema,
         phoneVerificationInput(phoneVerificationStartSchema, {
           phone,
@@ -622,6 +818,7 @@ export function createClient(
       proof: string,
       phone: string,
       expectedDeliveryProvider: "sms_ru" | "prosto_sms",
+      miniAppProvider?: MessengerProvider,
     ) => {
       const input = phoneVerificationInput(phoneVerificationResendSchema, {
         challengeId,
@@ -630,7 +827,7 @@ export function createClient(
         expectedDeliveryProvider,
       });
       const result = await request(
-        "/v1/phone-verification/resend",
+        `${phoneVerificationPath(miniAppProvider)}/resend`,
         phoneVerificationChallengeSchema,
         input,
       );
@@ -650,9 +847,10 @@ export function createClient(
       proof: string,
       phone: string,
       code: string,
+      miniAppProvider?: MessengerProvider,
     ) =>
       request(
-        "/v1/phone-verification/confirm",
+        `${phoneVerificationPath(miniAppProvider)}/confirm`,
         phoneVerificationReceiptSchema,
         phoneVerificationInput(phoneVerificationConfirmSchema, {
           challengeId,
@@ -1288,17 +1486,23 @@ export function createClient(
     createTopup: (input: CreateTopupInput) => {
       const parsed = createTopupSchema.parse(input);
       return paymentRequest(
+        topupOrderSchema,
         "/v1/payments/topups",
         { amountKopeks: parsed.amountKopeks },
         parsed,
       );
     },
     topupOrder: (orderId: string) =>
-      paymentRequest("/v1/payments/topups/" + encodeURIComponent(orderId), {
-        orderId,
-      }),
+      paymentRequest(
+        topupOrderSchema,
+        "/v1/payments/topups/" + encodeURIComponent(orderId),
+        {
+          orderId,
+        },
+      ),
     topupAttempt: (requestId: string) =>
       paymentRequest(
+        topupOrderSchema,
         "/v1/payments/topup-attempts/" +
           encodeURIComponent(
             createTopupSchema.shape.requestId.parse(requestId),
@@ -1307,7 +1511,43 @@ export function createClient(
       ),
     reconcileTopup: (orderId: string) =>
       paymentRequest(
+        topupOrderSchema,
         "/v1/payments/topups/" + encodeURIComponent(orderId) + "/reconcile",
+        { orderId },
+        {},
+      ),
+    listMaxTopups: () =>
+      request("/v1/mini-apps/max/payments/topups", maxTopupListSchema),
+    createMaxTopup: (input: CreateTopupInput) => {
+      const parsed = createTopupSchema.parse(input);
+      return paymentRequest(
+        maxTopupOrderSchema,
+        "/v1/mini-apps/max/payments/topups",
+        { amountKopeks: parsed.amountKopeks },
+        parsed,
+      );
+    },
+    maxTopupOrder: (orderId: string) =>
+      paymentRequest(
+        maxTopupOrderSchema,
+        "/v1/mini-apps/max/payments/topups/" + encodeURIComponent(orderId),
+        { orderId },
+      ),
+    maxTopupAttempt: (requestId: string) =>
+      paymentRequest(
+        maxTopupOrderSchema,
+        "/v1/mini-apps/max/payments/topup-attempts/" +
+          encodeURIComponent(
+            createTopupSchema.shape.requestId.parse(requestId),
+          ),
+        {},
+      ),
+    reconcileMaxTopup: (orderId: string) =>
+      paymentRequest(
+        maxTopupOrderSchema,
+        "/v1/mini-apps/max/payments/topups/" +
+          encodeURIComponent(orderId) +
+          "/reconcile",
         { orderId },
         {},
       ),
@@ -1334,61 +1574,8 @@ export function createClient(
         { confirmed: true },
       ),
     admin: () => request("/v1/admin/overview", adminOverviewResponseSchema),
-    async stream(
-      threadId: string,
-      text: string,
-      requestId: string,
-      onEvent: (event: StreamEvent) => void,
-      signal?: AbortSignal,
-      policyId?: string,
-      creditReservationMode?: "full" | "fixed5_overdraft",
-      mode?: AiModeSelection,
-    ) {
-      const validated = chatMessageTextSchema.safeParse(text);
-      if (!validated.success)
-        throw new ApiError(400, validated.error.issues[0]!.message);
-      // Capture the exact displayed capability before yielding to fetch. No
-      // selection, fallback or retry may change an already submitted request.
-      const selectedMode =
-        mode === undefined ? undefined : aiModeSelectionSchema.parse(mode);
-      const path = "/v1/threads/" + encodeURIComponent(threadId) + "/messages";
-      const op = operation(
-        limits.streamTimeoutMs,
-        [options.signal?.(), signal],
-        limits.streamIdleTimeoutMs,
-      );
-      let response: Response | undefined;
-      try {
-        response = await fetchResponse(
-          path,
-          op,
-          {
-            text,
-            requestId,
-            policyId,
-            creditReservationMode,
-            ...selectedMode,
-          },
-          true,
-        );
-        await checkStatus(response, path, op);
-        if (
-          response.status !== 200 ||
-          mediaType(response) !== "text/event-stream"
-        )
-          throw new ApiError(
-            response.status,
-            "Сервер вернул ответ неподдерживаемого формата",
-            "invalid_content_type",
-          );
-        await readEvents(response, op, limits, onEvent);
-      } catch (error) {
-        throw clientError(error);
-      } finally {
-        cancelBody(response);
-        op.finish();
-      }
-    },
+    stream: (threadId: string, ...args: ChatStreamArgs) =>
+      sendStream(threadMessagesPath(threadId), ...args),
   };
 }
 

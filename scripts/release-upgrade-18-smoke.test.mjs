@@ -41,28 +41,58 @@ const migrations = readdirSync(migrationDirectory)
 const withoutTransaction = (sql) =>
   sql.replace(/^begin;\s*/i, "").replace(/commit;\s*$/i, "");
 
-test("synthetic rewind refuses account or pending acquisition history before erasing anything", async (t) => {
-  for (const kind of ["account", "pending"]) {
+test("synthetic rewind refuses acquisition, messenger and housing history", async (t) => {
+  for (const [table, sql, failure] of [
+    [
+      "user_acquisition",
+      `begin;
+        insert into users(auth_subject)values('synthetic-acquisition');
+        insert into user_acquisition(user_id,landing_attribution)
+          select id,'{"landingVersion":"v8"}'::jsonb from users;
+        commit`,
+      /Acquisition history cannot be rewound/,
+    ],
+    [
+      "email_registrations",
+      `insert into email_registrations(id,email,password_hash,proof_hash,code_hash,recipient_key,expires_at,landing_attribution)
+        values('00000000-0000-4000-8000-000000500001','synthetic@example.test','hash',repeat('a',64),repeat('b',64),repeat('c',64),clock_timestamp()+interval '10 minutes','{"landingVersion":"v1"}')`,
+      /Acquisition history cannot be rewound/,
+    ],
+    [
+      "messenger_accounts",
+      `begin;
+        insert into users(auth_subject)values('synthetic-messenger');
+        insert into messenger_accounts(provider,subject,user_id)
+          select 'max',9018,id from users;
+        commit`,
+      /Messenger account history cannot be rewound/,
+    ],
+    [
+      "messenger_launch_consumptions",
+      `insert into messenger_launch_consumptions(provider,fingerprint,expires_at)
+        values('max',repeat('a',64),clock_timestamp()+interval '1 minute')`,
+      /Messenger account history cannot be rewound/,
+    ],
+    [
+      "housing_workspace_checklists",
+      `begin;
+        insert into users(auth_subject)values('synthetic-viewing');
+        insert into agent_threads(user_id,agent_key) select id,'housing' from users;
+        insert into housing_workspace_plans(user_id,revision,thread_id,situation,city,commute,request_id)
+          select user_id,1,id,'oriented','','Синтетический ориентир','00000000-0000-4000-8000-000000500002' from agent_threads;
+        insert into housing_workspace_checklists(user_id,revision,plan_revision,selected,payment_checked,request_id)
+          select user_id,1,1,array['payment'],true,'00000000-0000-4000-8000-000000500003' from housing_workspace_plans;
+        commit`,
+      /Housing workspace history cannot be rewound/,
+    ],
+  ]) {
     const db = new PGlite();
     t.after(() => db.close());
     for (const migration of migrations)
       await db.exec(withoutTransaction(migration.sql));
-    if (kind === "account")
-      await db.exec(`begin;
-        insert into users(auth_subject)values('synthetic-acquisition');
-        insert into user_acquisition(user_id,landing_attribution)
-          select id,'{"landingVersion":"v8"}'::jsonb from users;
-        commit`);
-    else
-      await db.exec(`insert into email_registrations(id,email,password_hash,proof_hash,code_hash,recipient_key,expires_at,landing_attribution)
-        values('00000000-0000-4000-8000-000000500001','synthetic@example.test','hash',repeat('a',64),repeat('b',64),repeat('c',64),clock_timestamp()+interval '10 minutes','{"landingVersion":"v1"}')`);
-    await assert.rejects(
-      db.exec(upgrade18RewindSql()),
-      /Acquisition history cannot be rewound/,
-    );
+    await db.exec(sql);
+    await assert.rejects(db.exec(upgrade18RewindSql()), failure);
     await db.exec("rollback");
-    const table =
-      kind === "account" ? "user_acquisition" : "email_registrations";
     assert.equal(
       (await db.query(`select count(*)::int as n from ${table}`)).rows[0].n,
       1,
@@ -70,7 +100,7 @@ test("synthetic rewind refuses account or pending acquisition history before era
   }
 });
 
-test("18→50 rehearsal rejects a production project before fixture I/O", async () => {
+test("18→52 rehearsal rejects a production project before fixture I/O", async () => {
   const unexpected = () => assert.fail("No I/O before ownership guards");
   await assert.rejects(
     releaseUpgrade18Smoke({
@@ -84,11 +114,11 @@ test("18→50 rehearsal rejects a production project before fixture I/O", async 
   );
 });
 
-test("literal schema-18 fixture preserves budgets/orders/holds, rolls back late ACLs and reapplies only 19–50", async (t) => {
+test("literal schema-18 fixture preserves budgets/orders/holds, rolls back late ACLs and reapplies only 19–52", async (t) => {
   const db = new PGlite();
   t.after(() => db.close());
   await db.waitReady;
-  assert.equal(migrations.length, 50);
+  assert.equal(migrations.length, 52);
   assert.equal(migrations[17].name, "0018_payment_refunds.sql");
   assert.deepEqual(
     migrations.slice(18).map(({ name }) => name),
@@ -125,6 +155,8 @@ test("literal schema-18 fixture preserves budgets/orders/holds, rolls back late 
       "0048_native_search_postpay.sql",
       "0049_native_search_production.sql",
       "0050_landing_attribution.sql",
+      "0051_messenger_accounts.sql",
+      "0052_housing_workspace.sql",
     ],
   );
   await db.exec(
@@ -191,7 +223,7 @@ test("literal schema-18 fixture preserves budgets/orders/holds, rolls back late 
     [
       {
         quotations: 1,
-        migrations: 50,
+        migrations: 52,
         admission: true,
         source_index: true,
         guard: true,
@@ -224,7 +256,7 @@ test("literal schema-18 fixture preserves budgets/orders/holds, rolls back late 
       to_regclass('payment_admission') is not null as admission,
       exists(select 1 from pg_proc where proname='citygo_guard_account_email_verification_proof') as guard`)
     ).rows,
-    [{ confirmation: 1, migrations: 50, admission: true, guard: true }],
+    [{ confirmation: 1, migrations: 52, admission: true, guard: true }],
   );
   await db.query("delete from account_email_confirmation_challenges");
   await db.query("delete from users where id=$1", [confirmationUser]);
@@ -246,7 +278,7 @@ test("literal schema-18 fixture preserves budgets/orders/holds, rolls back late 
       to_regclass('payment_admission') is not null as admission,
       exists(select 1 from pg_proc where proname='citygo_guard_password_recovery') as guard`)
     ).rows,
-    [{ recovery: 1, migrations: 50, admission: true, guard: true }],
+    [{ recovery: 1, migrations: 52, admission: true, guard: true }],
     "Rejected rewind retains recovery history and rolls back earlier DDL",
   );
   // Remove only this synthetic in-memory test row before the existing empty
@@ -368,6 +400,34 @@ test("literal schema-18 fixture preserves budgets/orders/holds, rolls back late 
   assert.deepEqual(await history(), historyBefore);
 
   await apply(migrations.slice(18));
+  for (const table of [
+    "housing_workspace_plans",
+    "housing_workspace_checklists",
+  ])
+    assert.deepEqual(
+      (
+        await db.query(
+          `select
+          has_table_privilege('citygo_api',$1,'SELECT') as can_read,
+          has_column_privilege('citygo_api',$1,'request_id','INSERT') as can_append,
+          has_column_privilege('citygo_api',$1,'updated_at','INSERT') as can_forge_time,
+          has_table_privilege('citygo_api',$1,'UPDATE,DELETE') as can_rewrite,
+          has_table_privilege('citygo_worker',$1,'SELECT') as worker_read,
+          has_table_privilege('citygo_backup',$1,'SELECT') as backup_read`,
+          [table],
+        )
+      ).rows,
+      [
+        {
+          can_read: true,
+          can_append: true,
+          can_forge_time: false,
+          can_rewrite: false,
+          worker_read: false,
+          backup_read: true,
+        },
+      ],
+    );
   assert.deepEqual(
     (
       await db.query(`select

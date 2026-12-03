@@ -22,12 +22,15 @@ export type AccountResetPlan = {
 // erase priced-attempt snapshots and can break credit/accounting foreign keys.
 const ownedTables = [
   "user_acquisition",
+  "messenger_accounts",
   "human_support_requests",
   "human_support_replies",
   "human_support_reads",
   "conversation_titles",
   "conversation_memory_fragments",
   "personal_plan_items",
+  "housing_workspace_plans",
+  "housing_workspace_checklists",
   "user_credentials",
   "sessions",
   "relocation_profiles",
@@ -49,6 +52,8 @@ const ownedTables = [
   "ai_credit_charges",
 ] as const;
 const retained = [
+  "messenger_accounts",
+  "messenger_launch_consumptions",
   "ai_postpay_attempts",
   "credit_postpay_liabilities",
   "credit_postpay_repayments",
@@ -57,6 +62,8 @@ const retained = [
   "conversation_memory_fragments",
   "personal_plan_item_history",
   "personal_plan_checklists",
+  "housing_workspace_plans",
+  "housing_workspace_checklists",
   "service_consent_events",
   "phone_verification_control",
   "phone_verification_challenges",
@@ -180,6 +187,7 @@ export class AccountReset {
       // A retained singleton and append-only audit, not a deletion whitelist.
       // Security lock above serializes the supported admission writers.
       for (const table of [
+        "messenger_launch_consumptions",
         "ai_postpay_attempts",
         "credit_postpay_liabilities",
         "credit_postpay_repayments",
@@ -212,6 +220,11 @@ export class AccountReset {
       const blockers: AccountResetBlocker[] = [
         { code: "RESET_APPLY_NOT_IMPLEMENTED", count: 1 },
       ];
+      if (counts.messenger_accounts)
+        blockers.push({
+          code: "MESSENGER_ACCOUNTS_REQUIRE_REVIEW",
+          count: counts.messenger_accounts,
+        });
       if (counts.conversation_titles)
         blockers.push({
           code: "CONVERSATION_TITLES_REQUIRE_REVIEW",
@@ -240,6 +253,14 @@ export class AccountReset {
             (counts.personal_plan_items ?? 0) +
             (counts.personal_plan_checklists ?? 0) +
             (counts.personal_plan_item_history ?? 0),
+        });
+      const housingHistory =
+        (counts.housing_workspace_plans ?? 0) +
+        (counts.housing_workspace_checklists ?? 0);
+      if (housingHistory)
+        blockers.push({
+          code: "HOUSING_WORKSPACE_HISTORY_REQUIRES_REVIEW",
+          count: housingHistory,
         });
       if (expected === undefined)
         blockers.push({ code: "EXPECTED_USER_COUNT_NOT_PINNED", count: 1 });
