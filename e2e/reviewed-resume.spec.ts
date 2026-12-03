@@ -74,11 +74,15 @@ async function prepareFixture(
   context.on("request", (request) => {
     if (!observe || ["GET", "HEAD"].includes(request.method())) return;
     const { pathname } = new URL(request.url());
+    const surfacePath = pathname.replace(
+      /^\/api\/v1\/mini-apps\/(?:telegram|max)\//,
+      "/api/v1/",
+    );
     if (
       pathname === mutations.start ||
       pathname.startsWith(mutations.plan) ||
-      /^\/api\/v1\/threads\/\d+\/messages$/.test(pathname) ||
-      /^\/api\/v1\/(?:payments|phone)(?:[/-]|$)/.test(pathname)
+      /^\/api\/v1\/threads\/\d+\/messages$/.test(surfacePath) ||
+      /^\/api\/v1\/(?:payments|phone|stars)(?:[/-]|$)/.test(surfacePath)
     ) {
       writes.push({
         method: request.method(),
@@ -346,3 +350,123 @@ test("declining the reviewed résumé handoff keeps both chat drafts and saves n
   expect(traffic.writes).toEqual([]);
   expect(traffic.external).toEqual([]);
 });
+
+const miniAppCases = [
+  {
+    provider: "telegram",
+    fragment: "tgWebAppData",
+    script: "https://telegram.org/js/telegram-web-app.js?65",
+    install: "window.Telegram = { WebApp: sdk };",
+    addressSlot: 3,
+  },
+  {
+    provider: "max",
+    fragment: "WebAppData",
+    script: "https://st.max.ru/js/max-web-app.js",
+    install: "window.WebApp = sdk;",
+    addressSlot: 4,
+  },
+] as const;
+
+for (const {
+  provider,
+  fragment,
+  script,
+  install,
+  addressSlot,
+} of miniAppCases) {
+  test(`${provider}: reviewed résumé uses the same account and keeps paid chat closed`, async ({
+    page,
+    context,
+  }, info) => {
+    const traffic = await prepareFixture(page, context, info, addressSlot);
+    const launch = "synthetic-resume-" + provider;
+    await context.route(script, (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: `
+          const sdk = {
+            initData: ${JSON.stringify(launch)},
+            openLink() { throw new Error("Unexpected external navigation"); },
+          };
+          ${install}
+        `,
+      }),
+    );
+    const path = "/mini/" + provider;
+    await page.goto(path + "#" + fragment + "=" + launch);
+    await expect(page).toHaveURL(new RegExp(path + "$"));
+    const capability = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname ===
+          "/api/v1/mini-apps/" + provider + "/chat",
+    );
+    await button(page, "Войти в CityGo").click();
+    await button(page, "Не сейчас").click();
+    expect(await (await capability).json()).toEqual({ available: false });
+
+    const navigation = page.getByRole("navigation", {
+      name: "Личный кабинет CityGo",
+    });
+    await navigation
+      .getByRole("button", { name: "Диалоги", exact: true })
+      .click();
+    await button(page, "Открыть разговор: " + careerName).click();
+    await expect(log(page)).toContainText(sourceText);
+    await chatComposer(page).fill("Этот черновик должен остаться локальным");
+    await expect(button(page, "Отправить")).toBeDisabled();
+
+    const modal = await openReviewedHandoff(page);
+    await modal
+      .getByLabel("Что вы делали", { exact: true })
+      .fill(correctedExperience);
+    expect(traffic.writes).toEqual([]);
+    await modal
+      .getByRole("button", {
+        name: "Перейти к помощнику по резюме",
+        exact: true,
+      })
+      .click();
+    await expect(modal).toHaveCount(0);
+    const text = page.getByLabel("Текст резюме", { exact: true });
+    await expect(text).toHaveValue("Опыт: " + correctedExperience);
+    await expect(button(page, "Отправить")).toBeDisabled();
+    await page
+      .getByLabel("Название результата", { exact: true })
+      .fill(resultTitle);
+    await text.fill(reviewedText);
+    await button(page, "Сохранить резюме").click();
+    await showResult(page, reviewedText);
+
+    const saved = await readPlan(page);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
+      title: resultTitle,
+      details: reviewedText,
+      revision: 1,
+      source: { role: "user" },
+    });
+
+    await page.goto("/");
+    await openResults(page);
+    await showResult(page, reviewedText);
+    expect(traffic.writes).toEqual([
+      {
+        method: "POST",
+        path: mutations.start,
+        body: { agentKey: "resume-builder" },
+      },
+      {
+        method: "POST",
+        path: mutations.plan,
+        body: expect.objectContaining({
+          title: resultTitle,
+          details: reviewedText,
+          sourceMessageId: saved[0]!.source!.messageId,
+        }),
+      },
+    ]);
+    expect(traffic.external).toEqual([]);
+  });
+}
