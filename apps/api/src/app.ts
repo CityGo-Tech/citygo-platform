@@ -155,6 +155,7 @@ import {
   registerPhoneVerification,
   type PhoneVerificationDelivery,
 } from "./phone-verification.js";
+import { registerAccountDeletion } from "./account-deletion.js";
 import { registerAccountProfile } from "./account-profile.js";
 import { registerAdminPhoneContacts } from "./admin-phone-contacts.js";
 import {
@@ -711,6 +712,14 @@ export async function buildApp(options: {
         throw new Error("Pending native-search production migration");
       // Both registration paths now bind first touch in the account-creation
       // transaction. Never accept traffic on schema49 or a receipt-only schema.
+      const accountDeletion = await options.db.query(
+        `select 1 from citygo_migrations
+         where name='0051_self_account_deletion.sql'
+           and has_function_privilege(current_user,
+             to_regprocedure('public.citygo_delete_own_account(text,text)'), 'EXECUTE')`,
+      );
+      if (!accountDeletion.rows.length)
+        throw new Error("Account deletion migration or grant is missing");
       const acquisitionMigration = await options.db.query(
         "select name from citygo_migrations where name='0050_landing_attribution.sql'",
       );
@@ -987,6 +996,15 @@ export async function buildApp(options: {
       const token =
         bearer(request.headers.authorization) ?? request.cookies[sessionName];
       return { userId: user.id, sessionTokenHash: tokenHash(token!) };
+    },
+  });
+  registerAccountDeletion(app, {
+    db: options.db,
+    context: async (request) => {
+      const account = await authenticate(request, true, true);
+      const token =
+        bearer(request.headers.authorization) ?? request.cookies[sessionName];
+      return { ...account, sessionHash: tokenHash(token!) };
     },
   });
   registerAccountProfile(app, {

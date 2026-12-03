@@ -15,6 +15,10 @@ revoke update, delete, truncate on service_consent_events from citygo_api;
 revoke all on user_acquisition from citygo_api, citygo_worker;
 grant select, insert on user_acquisition to citygo_api;
 grant execute on function citygo_valid_landing_attribution(jsonb) to citygo_api;
+-- Use the same narrow entry point and private deletion receipts as production.
+revoke all on account_deletions from citygo_api, citygo_worker;
+grant execute on function citygo_delete_own_account(text,text) to citygo_api;
+grant execute on function citygo_erasing_account(), citygo_erasing_phone(uuid) to citygo_api;
 -- Match the production private memory index's append-only boundary.
 revoke update, delete, truncate on conversation_memory_fragments from citygo_api;
 grant select, delete on sessions, analytics_events to citygo_worker;

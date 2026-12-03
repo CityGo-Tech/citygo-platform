@@ -65,6 +65,9 @@ import {
   emailRegistrationResendSchema,
   emailRegistrationConfirmSchema,
   accountProfileSchema,
+  deleteAccountInputSchema,
+  deleteAccountReceiptSchema,
+  type DeleteAccountInput,
   accountEmailVerificationChallengeSchema,
   accountEmailVerificationStartSchema,
   accountEmailVerificationResendSchema,
@@ -507,6 +510,29 @@ export function createClient(
     },
     getAccountProfile: () =>
       request("/v1/account/profile", accountProfileSchema),
+    deleteAccount: async (input: DeleteAccountInput) => {
+      const confirmed = deleteAccountInputSchema.parse(input);
+      try {
+        return await request(
+          "/v1/account/delete",
+          deleteAccountReceiptSchema,
+          confirmed,
+        );
+      } catch (error) {
+        if (
+          error instanceof ApiError &&
+          error.code !== "aborted" &&
+          (error.code !== "http" || error.status >= 500)
+        ) {
+          throw new ApiError(
+            error.status,
+            "Подтверждение удаления не получено. Проверьте доступ к аккаунту или обратитесь в CityGo: citygo.rf@gmail.com.",
+            error.code,
+          );
+        }
+        throw error;
+      }
+    },
     requestAccountEmailVerification: async () =>
       request(
         "/v1/account/email/verification",

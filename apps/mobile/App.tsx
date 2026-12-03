@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -32,6 +33,7 @@ import { MobileEmailRegistration } from "./src/email-registration";
 import { MobilePasswordRecovery } from "./src/password-recovery";
 import { MobilePersonalPlan, type MobilePlanAccess } from "./src/personal-plan";
 import { MobileWalletProfile } from "./src/wallet-profile";
+import { clearDeletedAccountWallet } from "./src/wallet-profile-state";
 import { MobileNativeConversations } from "./src/native-conversations";
 import { MobileServiceConsents } from "./src/service-consents";
 import {
@@ -54,7 +56,8 @@ const tokenStore = createSessionStorage({
   set: (token) => SecureStore.setItemAsync("citygo.session", token),
   remove: () => SecureStore.deleteItemAsync("citygo.session"),
 });
-type Page = "home" | "plan" | "conversations" | "assistants" | "wallet";
+type Page =
+  "home" | "plan" | "conversations" | "assistants" | "wallet" | "delete";
 
 export default function App() {
   const [fontsLoaded] = useFonts({ Manrope: manropeFont });
@@ -79,6 +82,11 @@ export default function App() {
   const [passwordChange, setPasswordChange] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [deletionPassword, setDeletionPassword] = useState("");
+  const deletionOrigin = useRef<"home" | "wallet">("home");
+  const pendingDeletion = useRef<{ userId: string; reference: string } | null>(
+    null,
+  );
   const [consentForm, setConsentForm] = useState<ServiceConsentForm | null>(
     null,
   );
@@ -96,6 +104,7 @@ export default function App() {
     setAccess(null);
     setPage("home");
     setEmail("");
+    setDeletionPassword("");
     setPassword("");
     setCurrentPassword("");
     setNewPassword("");
@@ -167,6 +176,17 @@ export default function App() {
           : undefined,
       );
       ticket.check();
+      if (pendingDeletion.current) {
+        const { userId, reference } = pendingDeletion.current;
+        await clearDeletedAccountWallet(userId, SecureStore.deleteItemAsync);
+        ticket.check();
+        pendingDeletion.current = null;
+        setStorageBlocked(false);
+        setNotice(
+          `Аккаунт удалён. Номер обращения: ${reference}. По вопросу оплаченного остатка напишите на citygo.rf@gmail.com и укажите этот номер.`,
+        );
+        return;
+      }
       setStorageBlocked(false);
       setNotice(
         revoke
@@ -330,6 +350,35 @@ export default function App() {
       setNotice("Пароль изменён.");
     });
   }
+  function beginDeletion() {
+    if (operation.current) return;
+    setDeletionPassword("");
+    setError("");
+    setNotice("");
+    deletionOrigin.current = page === "wallet" ? "wallet" : "home";
+    setPage("delete");
+  }
+  function cancelDeletion() {
+    if (operation.current) return;
+    setDeletionPassword("");
+    setError("");
+    setPage(deletionOrigin.current);
+  }
+  function confirmDeletion() {
+    if (!board || !access || !deletionPassword || page !== "delete") return;
+    const owner = board.user.id;
+    const input = { password: deletionPassword, confirm: true as const };
+    setDeletionPassword("");
+    void run(async (ticket) => {
+      const { reference } = await client(ticket, access.token).deleteAccount(
+        input,
+      );
+      ticket.check();
+      pendingDeletion.current = { userId: owner, reference };
+      await endSession(false);
+    });
+  }
+  const mayDelete = board && (!board.user.role || board.user.role === "user");
   const mustChangePassword = Boolean(board?.user.mustChangePassword);
   const blocked = busy || storageBlocked;
   const font = fontsLoaded ? styles.font : undefined;
@@ -444,7 +493,11 @@ export default function App() {
                 </Text>
               )}
               {!!notice && (
-                <Text accessibilityLiveRegion="polite" style={styles.copy}>
+                <Text
+                  selectable
+                  accessibilityLiveRegion="polite"
+                  style={styles.copy}
+                >
                   {notice}
                 </Text>
               )}
@@ -656,6 +709,13 @@ export default function App() {
                   </Card>
                 </>
               )}
+              {mayDelete && (
+                <TextButton
+                  title="Удалить аккаунт"
+                  disabled={blocked}
+                  onPress={beginDeletion}
+                />
+              )}
               {board && (
                 <TextButton
                   title="Выйти из аккаунта"
@@ -663,6 +723,62 @@ export default function App() {
                 />
               )}
             </ScrollView>
+          )}
+          {mayDelete && access && page === "delete" && (
+            <Modal
+              visible
+              animationType="slide"
+              onRequestClose={cancelDeletion}
+            >
+              <SafeAreaView style={styles.screen}>
+                <ScrollView
+                  contentContainerStyle={styles.content}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  <Card>
+                    <Text
+                      accessibilityRole="header"
+                      style={[styles.title, font]}
+                    >
+                      Удаление аккаунта
+                    </Text>
+                    <Text selectable style={styles.copy}>
+                      {board.user.email || board.user.username}
+                    </Text>
+                    <Text style={styles.copy}>
+                      Вы потеряете доступ к диалогам и плану на всех
+                      устройствах. Восстановить аккаунт после удаления нельзя.
+                      Если у вас остался оплаченный баланс, сохраните номер
+                      обращения после удаления для связи с поддержкой.
+                    </Text>
+                    <Field
+                      label="Текущий пароль"
+                      value={deletionPassword}
+                      onChangeText={setDeletionPassword}
+                      secureTextEntry
+                      autoComplete="current-password"
+                      maxLength={128}
+                      editable={!blocked}
+                    />
+                    {!!error && (
+                      <Text accessibilityRole="alert" style={styles.error}>
+                        {error}
+                      </Text>
+                    )}
+                    <Button
+                      title={busy ? "Удаляем…" : "Удалить аккаунт навсегда"}
+                      disabled={blocked || !deletionPassword}
+                      onPress={confirmDeletion}
+                    />
+                    <TextButton
+                      title="Отмена"
+                      disabled={blocked}
+                      onPress={cancelDeletion}
+                    />
+                  </Card>
+                </ScrollView>
+              </SafeAreaView>
+            </Modal>
           )}
           {board &&
             !mustChangePassword &&
@@ -700,6 +816,7 @@ export default function App() {
                     base={routing.api}
                     access={access}
                     credit={board.aiAccess.credit}
+                    onDeleteAccount={mayDelete ? beginDeletion : undefined}
                     onBalanceChanged={() =>
                       refresh(access.sessionTicket, access.token)
                     }

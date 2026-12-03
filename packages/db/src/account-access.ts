@@ -23,6 +23,20 @@ function validHash(value: string) {
   if (!value || value.length > 2048)
     throw new DomainError(400, "Некорректный хэш пароля");
 }
+// An account can be deleted after the HTTP handler authenticates the request.
+// Check the account again under the same row lock as self-deletion.
+export async function lockActiveAccount(tx: Sql, userId: string) {
+  const account = (
+    await tx.query<{ status: string }>(
+      "select status from users where id=$1 for update",
+      [userId],
+    )
+  ).rows[0];
+  if (!account) throw new DomainError(404, "Аккаунт не найден");
+  if (account.status !== "active")
+    throw new DomainError(403, "Аккаунт недоступен");
+}
+
 async function lockSecurity(tx: Sql) {
   const state = (
     await tx.query<{ bootstrap_completed: boolean }>(

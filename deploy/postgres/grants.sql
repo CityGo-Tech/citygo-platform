@@ -144,6 +144,9 @@ grant update(metadata) on messages to citygo_api;
 grant update (provider_payment_id,status,confirmation_url,updated_at)
   on payment_topup_orders to citygo_api;
 grant delete on sessions to citygo_api;
+-- Self-erasure rechecks the exact session, password snapshot and application role.
+grant execute on function citygo_delete_own_account(text,text) to citygo_api;
+grant execute on function citygo_erasing_account(), citygo_erasing_phone(uuid) to citygo_api;
 -- PostgreSQL requires a column UPDATE privilege for SELECT ... FOR UPDATE.
 -- The receipt command transaction locks the actual session to serialize logout.
 grant update (expires_at) on sessions to citygo_api;

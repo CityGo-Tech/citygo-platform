@@ -9,6 +9,8 @@ import {
 } from "@citygo/contracts";
 import {
   createMobileWalletProfile,
+  clearDeletedAccountWallet,
+  walletAttemptKey,
   parseWalletAttempt,
   walletAmountKopeks,
   walletCheckoutUrl,
@@ -221,6 +223,39 @@ function setup(
       ),
   };
 }
+
+test(
+  "deletion clears only the deleted owner's key after an in-flight native write",
+  { timeout: 5000 },
+  async () => {
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const f = setup({
+      beforeSave: async () => {
+        started.resolve();
+        await release.promise;
+      },
+    });
+    await f.resource.load();
+    const creating = f.resource.createPayment(
+      "100",
+      "synthetic@citygo-mail.ru",
+    );
+    await started.promise;
+    f.session.reset();
+    const removed: string[] = [];
+    const cleanup = clearDeletedAccountWallet("1", async (key) => {
+      removed.push(key);
+      assert.equal(f.writes.length, 1);
+    });
+    assert.equal(removed.length, 0);
+    release.resolve();
+    await Promise.all([cleanup, creating]);
+    assert.deepEqual(removed, [walletAttemptKey("1")]);
+    assert.notEqual(removed[0], walletAttemptKey("2"));
+    f.resource.dispose();
+  },
+);
 
 test("wallet decimal input respects exact kopeks and server bounds without guessing AI prices", () => {
   assert.equal(walletAmountKopeks("100,25"), 10025);

@@ -6,6 +6,7 @@ import { DomainError } from "./errors.js";
 // registration, migrations, HTTP, or the accounting-preserving restart tool.
 // This inventory is deliberately not discovered into a deletion list.
 const tables = [
+  "account_deletions",
   "user_acquisition",
   "human_support_requests",
   "human_support_replies",
@@ -137,6 +138,7 @@ const protectedEmpty = [
   ...protectedDebt,
 ] as const;
 const preserved = [
+  "account_deletions",
   "service_consent_events",
   "phone_verification_challenges",
   "phone_verification_control",
@@ -417,6 +419,11 @@ async function inspect(tx: Sql, options: Options) {
   const blockers: FreshAccountResetPlan["blockers"] = [];
   // Private display metadata has no erasure authorization in these legacy tools.
   // A cleared title still retains its CAS evidence and needs separate review.
+  if (snapshot.counts.account_deletions)
+    blockers.push({
+      code: "ACCOUNT_DELETION_HISTORY_REQUIRES_REVIEW",
+      count: snapshot.counts.account_deletions,
+    });
   if (snapshot.counts.conversation_titles)
     blockers.push({
       code: "CONVERSATION_TITLES_REQUIRE_REVIEW",
