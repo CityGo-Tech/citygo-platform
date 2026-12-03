@@ -48,6 +48,7 @@ import {
 } from "./request-cost-limit.js";
 import { canTransitionQuest } from "@citygo/domain";
 import { DomainError } from "./errors.js";
+import { lockActiveAccount } from "./account-access.js";
 import { currentQuestPlan, lockQuestPlan } from "./quest-plans.js";
 import { AiCreditLedger } from "./ai-credit.js";
 import {
@@ -994,7 +995,7 @@ export class Repository {
       if (grant) await this.guardAiRouting(tx, grant.revision, grant.policy.id);
       // Same admission lock as reserveChat: a committed revocation blocks all
       // later admissions. Already admitted requests may finish outside this lock.
-      await tx.query("select id from users where id=$1 for update", [userId]);
+      await lockActiveAccount(tx, userId);
       if (policy) {
         await tx.query(
           "insert into ai_consents(user_id,policy_id,granted) values ($1,$2,true) on conflict (user_id) do update set policy_id=$2,granted=true,updated_at=now()",
@@ -1036,7 +1037,7 @@ export class Repository {
   }
   async questionnaire(userId: string, profile: Questionnaire) {
     return this.db.transaction(async (tx) => {
-      await tx.query("select id from users where id=$1 for update", [userId]);
+      await lockActiveAccount(tx, userId);
       const exists = (
         await tx.query("select id from relocation_profiles where user_id=$1", [
           userId,

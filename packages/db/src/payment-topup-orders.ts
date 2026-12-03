@@ -7,6 +7,7 @@ import {
 } from "@citygo/contracts";
 import type { Database, Sql } from "./index.js";
 import { DomainError } from "./errors.js";
+import { lockActiveAccount } from "./account-access.js";
 import { lockPaymentMode } from "./payment-isolation.js";
 import {
   assertLiveCheckoutAdmission,
@@ -214,7 +215,7 @@ export class PaymentTopupOrders {
       // Replays also pass this gate. No provider I/O while holding these locks.
       if (!test && this.admissionBinding)
         await assertLiveCheckoutAdmission(tx, this.admissionBinding);
-      await this.lockUser(tx, userId);
+      await lockActiveAccount(tx, userId);
       const existing = (
         await tx.query<{ id: string }>(
           "select id from payment_topup_orders where user_id=$1 and request_id=$2 for update",

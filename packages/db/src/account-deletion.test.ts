@@ -5,7 +5,11 @@ import test, { type TestContext } from "node:test";
 import {
   EmailRegistration,
   AiCreditLedger,
+  DomainError,
+  ServiceConsents,
   PhoneVerification,
+  PaymentTopupOrders,
+  Repository,
   configurePhoneVerification,
   connectDatabase,
   migrate,
@@ -43,6 +47,14 @@ async function database(t: TestContext) {
   });
   return db;
 }
+const pendingQuestionnaire = {
+  originCity: "Synthetic origin",
+  targetCity: "Synthetic destination",
+  monthlyBudget: 50000,
+  moveTargetDate: "2099-01-01",
+  household: "solo",
+  aiConsent: true,
+} as const;
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 test("synthetic self-erasure preserves the phone gift and other owners; late failure rolls back the complete transaction", async (t) => {
@@ -295,6 +307,26 @@ test("synthetic self-erasure preserves the phone gift and other owners; late fai
     ).rows,
     [{ protected_phone: null, unlinked: true }],
   );
+  // A request may have read a valid session before deletion and reach its
+  // command afterwards. These old owner IDs must not resurrect private state
+  // or start a new checkout.
+  const repo = new Repository(db);
+  await assert.rejects(
+    repo.questionnaire(owner.id, pendingQuestionnaire),
+    /Аккаунт недоступен/,
+  );
+  await assert.rejects(repo.aiConsent(owner.id, null), /Аккаунт недоступен/);
+  await assert.rejects(
+    new PaymentTopupOrders(db).create(
+      owner.id,
+      randomUUID(),
+      100,
+      "synthetic-store",
+      true,
+      "https://citygo.example.test/balance",
+    ),
+    /Аккаунт недоступен/,
+  );
   assert.deepEqual((await retainedPurchase()).rows, originalPurchase);
   await assert.rejects(
     phone.begin(
@@ -325,3 +357,64 @@ test("synthetic self-erasure preserves the phone gift and other owners; late fai
     1,
   );
 });
+
+test(
+  "a questionnaire already waiting on a Postgres erasure cannot recreate its owner's profile",
+  {
+    skip:
+      !process.env.TEST_DATABASE_URL &&
+      "requires disposable PostgreSQL row locks",
+  },
+  async (t) => {
+    const db = await database(t);
+    await migrate(db);
+    const session = digest("queued-owner-session");
+    const password = "synthetic-queued-password";
+    const owner = await new ServiceConsents(db).register(
+      "queued-owner@example.test",
+      password,
+      session,
+      syntheticServiceConsents,
+    );
+    let contender: Promise<unknown> | undefined;
+    let outcome: unknown;
+    try {
+      await db.transaction(async (tx) => {
+        const holder = (
+          await tx.query<{ pid: number }>("select pg_backend_pid() as pid")
+        ).rows[0]!.pid;
+        const result = await tx.query<{ reference: string }>(
+          "select citygo_delete_own_account($1,$2) as reference",
+          [session, password],
+        );
+        assert.match(result.rows[0]!.reference, /^[0-9a-f-]{36}$/);
+        contender = new Repository(db)
+          .questionnaire(owner.id, pendingQuestionnaire)
+          .catch((error) => error);
+        const deadline = Date.now() + 10000;
+        do {
+          const waiting = await db.query(
+            "select 1 from pg_stat_activity where datname=current_database() and $1=any(pg_blocking_pids(pid))",
+            [holder],
+          );
+          if (waiting.rows.length) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        } while (Date.now() < deadline);
+        assert.fail(
+          "PostgreSQL did not observe the questionnaire waiting for the owner's lock",
+        );
+      });
+    } finally {
+      outcome = await contender;
+    }
+    assert.ok(outcome instanceof DomainError && outcome.statusCode === 403);
+    assert.equal(
+      (
+        await db.query("select from relocation_profiles where user_id=$1", [
+          owner.id,
+        ])
+      ).rows.length,
+      0,
+    );
+  },
+);
