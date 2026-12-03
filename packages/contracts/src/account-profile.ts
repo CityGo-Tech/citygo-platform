@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { accountUserSchema } from "./platform.js";
+import { accountUserSchema, loginSchema } from "./platform.js";
 import {
   emailRegistrationChallengeSchema,
   emailRegistrationConfirmSchema,
@@ -24,6 +24,16 @@ export const accountProfileSchema = z
   );
 
 // No caller-supplied address or account id: identity comes from the session.
+export const deleteAccountInputSchema = z.strictObject({
+  password: loginSchema.shape.password,
+  confirm: z.literal(true),
+});
+export type DeleteAccountInput = z.infer<typeof deleteAccountInputSchema>;
+export const deleteAccountReceiptSchema = z.strictObject({
+  ok: z.literal(true),
+  reference: z.uuid(),
+});
+
 export const accountEmailVerificationStartSchema = z.strictObject({});
 export const accountEmailVerificationChallengeSchema =
   emailRegistrationChallengeSchema;

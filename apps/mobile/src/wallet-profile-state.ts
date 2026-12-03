@@ -35,6 +35,18 @@ export type WalletAttemptStore = {
 // Serialize owner-scoped device storage across closing/reopening views. A late
 // native write must finish before the next view reads or replaces that record.
 const storageQueues = new Map<string, Promise<void>>();
+export const walletAttemptKey = (userId: string) =>
+  `citygo.wallet.attempt.${userId}`;
+
+export async function clearDeletedAccountWallet(
+  userId: string,
+  remove: (key: string) => Promise<void>,
+) {
+  // The caller has already invalidated this owner's session.
+  await storageQueues.get(userId);
+  await remove(walletAttemptKey(userId));
+}
+
 export type MobileWalletState = {
   closed: boolean;
   busy: boolean;

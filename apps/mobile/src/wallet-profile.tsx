@@ -23,6 +23,7 @@ import { Card, Field } from "@citygo/ui-native";
 import {
   createMobileWalletProfile,
   emptyMobileWalletState,
+  walletAttemptKey,
   walletCheckoutUrl,
   walletPhoneClock,
   type MobileWalletAccess,
@@ -83,6 +84,7 @@ export function MobileWalletProfile({
   onBalanceChanged,
   onClose,
   onAccessDenied,
+  onDeleteAccount,
 }: {
   base: string;
   access: MobileWalletAccess;
@@ -90,6 +92,7 @@ export function MobileWalletProfile({
   onBalanceChanged: () => Promise<void>;
   onClose: () => void;
   onAccessDenied: () => void;
+  onDeleteAccount?: () => void;
 }) {
   const resource = useRef<ReturnType<typeof createMobileWalletProfile> | null>(
     null,
@@ -109,7 +112,7 @@ export function MobileWalletProfile({
     setCode("");
     setEmail("");
     setReturned(false);
-    const key = `citygo.wallet.attempt.${access.userId}`;
+    const key = walletAttemptKey(access.userId);
     const current = createMobileWalletProfile({
       base,
       access,
@@ -550,6 +553,17 @@ export function MobileWalletProfile({
                   onPress={() => void resource.current?.loadDocuments()}
                 />
               </Card>
+              {onDeleteAccount && (
+                <Action
+                  title="Удалить аккаунт"
+                  disabled={busy}
+                  secondary
+                  onPress={() => {
+                    resource.current?.dispose();
+                    onDeleteAccount();
+                  }}
+                />
+              )}
             </>
           )}
         </ScrollView>
