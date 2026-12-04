@@ -44,9 +44,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Must work before next build has generated any route types.
       - run: pnpm typecheck
-      - run: pnpm check
+      - run: pnpm lint
+      # API and DB tests each start multiple database instances. Keep the
+      # workspace packages from running those database suites together.
+      - name: Run workspace tests sequentially
+        run: pnpm test:workspace --concurrency=1
+      - run: pnpm test:env
+      - run: pnpm test:containers
+      - run: pnpm test:release
+      - run: pnpm build
+      - run: pnpm test:startup
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
+      - run: pnpm test:e2e:max-payments
       - run: pnpm mobile:export
       - run: node scripts/check-env-artifacts.mjs
       - uses: actions/upload-artifact@v7

@@ -1,0 +1,295 @@
+.shell {
+  --mini-host-color: #1376ad;
+  --mini-host-surface: #e9f4ff;
+  --mini-tint: #f3f5fd;
+  --mini-safe-top: env(safe-area-inset-top, 0px);
+  --mini-safe-right: env(safe-area-inset-right, 0px);
+  --mini-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --mini-safe-left: env(safe-area-inset-left, 0px);
+  min-height: 100dvh;
+}
+
+.shell[data-host="Telegram"] {
+  --mini-safe-top: max(
+    env(safe-area-inset-top, 0px),
+    var(--tg-safe-area-inset-top, 0px),
+    var(--tg-content-safe-area-inset-top, 0px)
+  );
+  --mini-safe-right: max(
+    env(safe-area-inset-right, 0px),
+    var(--tg-safe-area-inset-right, 0px),
+    var(--tg-content-safe-area-inset-right, 0px)
+  );
+  --mini-safe-bottom: max(
+    env(safe-area-inset-bottom, 0px),
+    var(--tg-safe-area-inset-bottom, 0px),
+    var(--tg-content-safe-area-inset-bottom, 0px)
+  );
+  --mini-safe-left: max(
+    env(safe-area-inset-left, 0px),
+    var(--tg-safe-area-inset-left, 0px),
+    var(--tg-content-safe-area-inset-left, 0px)
+  );
+  --mini-host-height: var(--tg-viewport-stable-height, 100dvh);
+}
+
+.shell[data-host="MAX"] {
+  --mini-host-color: #6738c7;
+  --mini-host-surface: #f1edff;
+}
+
+.accountShell {
+  display: flex;
+  flex-direction: column;
+  height: min(
+    100dvh,
+    var(--mini-host-height, 100dvh),
+    var(--mini-keyboard-height, 100dvh)
+  );
+  min-height: 0;
+}
+
+.accountContent {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding-inline: var(--mini-safe-left) var(--mini-safe-right);
+  scroll-padding-bottom: var(--mini-safe-bottom);
+}
+
+.accountContent > :global(.mini-home) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.accountContent > :global(.mini-home) > main {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  max-width: 40rem;
+  padding: var(--cg-space-md) var(--cg-space-compact) 0;
+}
+
+.accountContent :global(.mini-workspace-frame):not([hidden]) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.accountContent :global(.mini-workspace-frame) > section {
+  flex: 1 0 auto;
+}
+
+.accountContent :global(.mini-account-detail .conversation-workspace) {
+  display: block;
+}
+
+.accountContent:not(:has(:global(.mini-workspace-frame):not([hidden]))),
+.accountShell[data-mini-keyboard="open"] .accountContent {
+  padding-bottom: max(var(--cg-space-md), var(--mini-safe-bottom));
+}
+
+.accountShell[data-mini-keyboard="open"] :global(.mini-app-tabs) {
+  display: none;
+}
+
+.accountNotice {
+  margin: 0;
+  padding: var(--cg-space-sm) max(var(--cg-space-md), var(--mini-safe-right))
+    var(--cg-space-sm) max(var(--cg-space-md), var(--mini-safe-left));
+  color: var(--cg-color-danger);
+  background: var(--cg-color-surface);
+}
+
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 56px;
+  padding-inline: max(var(--cg-space-sm), var(--mini-safe-left))
+    max(var(--cg-space-sm), var(--mini-safe-right));
+  padding-top: var(--mini-safe-top);
+  background: var(--mini-host-surface);
+  border-bottom: 1px solid var(--cg-color-border);
+}
+
+.barSide {
+  flex: none;
+  width: var(--cg-size-touch-min);
+}
+
+.barTitle {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.4;
+}
+
+.barTitle span {
+  color: var(--mini-host-color);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.iconButton {
+  width: var(--cg-size-touch-min);
+  padding: 0;
+  border-color: transparent;
+}
+
+.content,
+.form {
+  display: grid;
+  gap: var(--cg-space-compact);
+}
+
+.content {
+  max-width: 512px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: var(--cg-space-md) max(var(--cg-space-md), var(--mini-safe-right))
+    max(var(--cg-space-lg), var(--mini-safe-bottom))
+    max(var(--cg-space-md), var(--mini-safe-left));
+}
+
+.content h1,
+.content h2,
+.content p {
+  margin: 0;
+}
+
+.content h1 {
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.16;
+}
+
+.heading,
+.intro {
+  display: grid;
+  gap: var(--cg-space-sm);
+}
+
+.heading p,
+.intro p,
+.step p,
+.task span {
+  color: var(--cg-color-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.content .hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cg-space-compact);
+  padding: var(--cg-space-lg) var(--cg-space-md) var(--cg-space-lg)
+    var(--cg-space-comfortable);
+  background: var(--mini-tint);
+  border: 0;
+}
+
+.hero h1 {
+  font-size: 26px;
+}
+
+.portrait {
+  flex: none;
+  border-radius: var(--cg-space-md);
+  object-fit: contain;
+}
+
+.eyebrow {
+  color: var(--cg-color-primary-strong);
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.content .task,
+.content .step {
+  display: grid;
+  gap: var(--cg-space-xs);
+  justify-content: stretch;
+  padding: var(--cg-space-compact) var(--cg-space-md);
+  border-radius: var(--cg-radius-card);
+  text-align: start;
+}
+
+.step h2,
+.task strong {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.task span {
+  font-weight: 500;
+}
+
+.content .task {
+  border: 1px solid var(--cg-color-border);
+  background: var(--cg-color-surface);
+  color: var(--cg-color-foreground);
+}
+
+.content .quiet,
+.content .note {
+  background: var(--mini-tint);
+}
+
+.content .quiet {
+  color: var(--cg-color-primary-strong);
+}
+
+.form :global(.cg-field),
+.city {
+  display: grid;
+  gap: var(--cg-space-xs);
+  padding: var(--cg-space-sm) var(--cg-space-md);
+  border: 1px solid var(--cg-color-border);
+  border-radius: var(--cg-radius-control);
+  background: var(--cg-color-surface);
+}
+
+.form :global(.cg-field) span,
+.city span {
+  color: var(--cg-color-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.form :global(.cg-field) input {
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.form :global(.cg-field) input::placeholder {
+  opacity: 1;
+}
+
+.notice {
+  padding: var(--cg-space-compact);
+  border-radius: var(--cg-radius-control);
+  background: var(--cg-color-surface);
+  color: var(--cg-color-danger);
+  font-size: 13px;
+}

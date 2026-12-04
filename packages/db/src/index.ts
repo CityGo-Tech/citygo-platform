@@ -133,6 +133,11 @@ export {
   type AccountCredentials,
 } from "./account-access.js";
 export {
+  MessengerAccounts,
+  type MessengerProvider,
+  type VerifiedMessengerLaunch,
+} from "./messenger-accounts.js";
+export {
   AccountReset,
   type AccountResetPlan,
   type AccountResetBlocker,
@@ -296,6 +301,7 @@ export async function migrate(db: Database) {
   });
 }
 export { PlanChecklists } from "./plan-checklist.js";
+export { HousingWorkspaceStore } from "./housing-workspace.js";
 
 export {
   BalanceHistory,
