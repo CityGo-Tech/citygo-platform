@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  createClient,
   createPlanChecklistResource,
   type PlanChecklistState,
 } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type { PlanChecklistEntry } from "@citygo/contracts";
 import { Button, Field } from "@citygo/ui-web";
 import styles from "./plan-checklist.module.css";
@@ -80,7 +80,7 @@ export function PlanItemChecklist({
     const control = new AbortController();
     const signal = AbortSignal.any([control.signal, sessionSignal]);
     const api = (request: AbortSignal) =>
-      createClient("/api", { signal: () => request });
+      createWebClient({ signal: () => request });
     const current = createPlanChecklistResource({
       userId,
       itemId,

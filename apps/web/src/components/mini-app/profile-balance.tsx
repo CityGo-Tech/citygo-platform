@@ -1,6 +1,6 @@
 "use client";
 
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "../web-api-client";
 import { formatSignedMoneyMicros } from "@citygo/contracts";
 import { Button } from "@citygo/ui-web";
 import { useEffect, useState } from "react";
@@ -9,7 +9,7 @@ import { MaxTestTopupPanel } from "./max-test-topup";
 import styles from "./profile-balance.module.css";
 
 type MaxTopupList = Awaited<
-  ReturnType<ReturnType<typeof createClient>["listMaxTopups"]>
+  ReturnType<ReturnType<typeof createWebClient>["listMaxTopups"]>
 >;
 
 export function MiniAppProfileBalance({
@@ -39,7 +39,7 @@ export function MiniAppProfileBalance({
     if (!openMaxPayment) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
-    void createClient("/api", { signal: () => signal })
+    void createWebClient({ signal: () => signal })
       .listMaxTopups()
       .then((list) => {
         if (!signal.aborted && list.orders.every((order) => order.test))

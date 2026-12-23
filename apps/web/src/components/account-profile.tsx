@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import {
   formatSignedMoneyMicros,
   type AiAccess,
@@ -77,7 +77,7 @@ export function AccountProfile({
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
     const current = createAccountProfileResource({
       userId,
-      client: createClient("/api", { signal: () => signal }),
+      client: createWebClient({ signal: () => signal }),
       sessionSignal: signal,
       publish: (state) => {
         if (!state.challenge || state.busy || state.phase === "closed")

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "../web-api-client";
 import type { MessengerProvider } from "@citygo/contracts";
 import { Button, Card, Field } from "@citygo/ui-web";
 import { messengerNames, type MiniAppAccountAccess } from "./account-access";
@@ -37,7 +37,7 @@ export function MessengerAccountsPanel({
   const locked = useRef(false);
   const api = useMemo(
     () =>
-      createClient("/api", {
+      createWebClient({
         signal: () =>
           lifetime.current
             ? AbortSignal.any([lifetime.current.signal, sessionSignal])

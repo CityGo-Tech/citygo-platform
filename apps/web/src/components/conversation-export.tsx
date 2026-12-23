@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { Button } from "@citygo/ui-web";
 import {
   createConversationExportAction,
@@ -38,9 +38,7 @@ export function ConversationExportAction(props: {
         enabled: !latest.current.disabled,
       }),
       read: (signal) =>
-        createClient("/api", { signal: () => signal }).exportConversation(
-          threadId,
-        ),
+        createWebClient({ signal: () => signal }).exportConversation(threadId),
       publish: (value) =>
         setState({ userId, threadId, signal: sessionSignal, value }),
       onAccessDenied: () => latest.current.onAccessDenied(),

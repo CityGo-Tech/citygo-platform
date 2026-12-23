@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { aiModeLabels, type AiModeId } from "@citygo/contracts";
 import { Button } from "@citygo/ui-web";
 import {
@@ -50,7 +50,7 @@ export function AiModeConsentDialog({
     setChecked(false);
     // Selection, cancellation and account changes own a separate abort lifetime.
     const api = (signal: AbortSignal) =>
-      createClient("/api", { signal: () => signal });
+      createWebClient({ signal: () => signal });
     const current = createAiModeConsentResource({
       userId,
       sessionSignal,

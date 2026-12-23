@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, createClient } from "@citygo/api-client";
+import { ApiError } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type {
   ServiceConsentChoice,
   ServiceConsentPolicy,
@@ -96,7 +97,7 @@ export function ServiceConsentsPanel({
   denied.current = onAccessDenied;
   const api = useMemo(
     () =>
-      createClient("/api", {
+      createWebClient({
         signal: () => sessionSignal,
         onUnauthorized: () => denied.current(),
       }),

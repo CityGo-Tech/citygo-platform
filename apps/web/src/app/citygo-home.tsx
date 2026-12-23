@@ -27,15 +27,15 @@ import {
   type FormEvent,
 } from "react";
 import {
-  createClient,
   createSessionGuard,
-  notifyBrowserSessionChange,
+  notifyBrowserSessionChange as notifySessionChange,
   subscribeBrowserSessionChange,
   type SessionTicket,
   ApiError,
   captureAiModeSelection,
   isAiModeAvailable,
 } from "@citygo/api-client";
+import { createWebClient, isMaxWebFrame } from "../components/web-api-client";
 import type {
   AgentKey,
   Dashboard,
@@ -120,7 +120,7 @@ import {
 
 function conversationStorage() {
   try {
-    return window.localStorage;
+    return isMaxWebFrame() ? window.sessionStorage : window.localStorage;
   } catch {
     return null;
   }
@@ -142,17 +142,31 @@ type RegistrationTask = TaskSelection & { ownerId: string };
 type RegistrationChallenge = PendingEmailRegistration & {
   selection?: TaskSelection;
 };
+const maxWebSessionError =
+  "Не удалось сохранить вход внутри MAX. Откройте CityGo в браузере.";
+
+class MaxWebSessionError extends Error {
+  constructor() {
+    super(maxWebSessionError);
+  }
+}
+
+function notifyBrowserSessionChange() {
+  notifySessionChange(isMaxWebFrame() ? "max-web" : undefined);
+}
 
 export default function CityGoHome({
   miniApp,
   openMaxPayment,
   miniAppOpenInvoice,
+  openBrowserSignIn,
   registerMiniAppBack,
   rememberHousingOwner,
 }: {
   miniApp?: MiniAppAccountAccess;
   openMaxPayment?: (url: string) => void;
   miniAppOpenInvoice?: OpenMiniAppInvoice;
+  openBrowserSignIn?: () => void;
   registerMiniAppBack?: (handler: (() => boolean) | null) => void;
   rememberHousingOwner?: (ownerId: string | null) => void;
 }) {
@@ -167,6 +181,7 @@ export default function CityGoHome({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [maxWebStorageDenied, setMaxWebStorageDenied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<"register" | "login" | "recover">(
     miniApp ? "login" : "register",
@@ -306,7 +321,7 @@ export default function CityGoHome({
   >(null);
   const api = useMemo(
     () =>
-      createClient("/api", {
+      createWebClient({
         signal: () => session.capture().signal,
         onUnauthorized: requireLogin,
       }),
@@ -314,7 +329,7 @@ export default function CityGoHome({
   );
   const analyticsClient = useMemo(
     () =>
-      createClient("/api", {
+      createWebClient({
         signal: () => session.capture().signal,
       }),
     [session],
@@ -331,7 +346,7 @@ export default function CityGoHome({
     const ticket = session.capture();
     const controller = new AbortController();
     const signal = AbortSignal.any([ticket.signal, controller.signal]);
-    void createClient("/api", { signal: () => signal })
+    void createWebClient({ signal: () => signal })
       .telegramStars()
       .then(() => {
         if (!signal.aborted && ticket.active())
@@ -1016,7 +1031,10 @@ export default function CityGoHome({
     });
   }
   useEffect(() => {
-    const unsubscribe = subscribeBrowserSessionChange(() => clearUserState());
+    const unsubscribe = subscribeBrowserSessionChange(
+      () => clearUserState(),
+      isMaxWebFrame() ? "max-web" : undefined,
+    );
     const onFocus = () => {
       // Detect a changed HttpOnly session after returning from another tab,
       // including browsers with disabled storage. Do not auto-restore a logout.
@@ -1090,6 +1108,24 @@ export default function CityGoHome({
     } finally {
       if (ticket.active()) setBusy(false);
     }
+  }
+  async function verifyMaxWebSession(ownerId: string, ticket: SessionTicket) {
+    if (!isMaxWebFrame()) return;
+    try {
+      const { user } = await createWebClient({
+        signal: () => ticket.signal,
+      }).dashboard();
+      ticket.check();
+      if (user.id === ownerId) {
+        setMaxWebStorageDenied(false);
+        return;
+      }
+    } catch (error) {
+      ticket.check();
+      if (!(error instanceof ApiError) || error.status !== 401) throw error;
+    }
+    setMaxWebStorageDenied(true);
+    throw new MaxWebSessionError();
   }
   function auth(
     event: FormEvent<HTMLFormElement>,
@@ -1176,6 +1212,14 @@ export default function CityGoHome({
         );
         ticket.check();
         accepted = true;
+        // The login response can succeed while the embedded browser discards
+        // the partitioned cookie. Confirm the authenticated owner separately.
+        try {
+          await verifyMaxWebSession(authenticated.user.id, ticket);
+        } catch (error) {
+          if (ticket.active() && selection) landingTask.current = selectedTask;
+          throw error;
+        }
         const flow =
           authMode === "register"
             ? analytics.prepareRegistrationSuccess(
@@ -1262,6 +1306,28 @@ export default function CityGoHome({
           code,
         );
         ticket.check();
+        if (isMaxWebFrame()) {
+          try {
+            await verifyMaxWebSession(authenticated.user.id, ticket);
+          } catch (error) {
+            if (ticket.active()) {
+              clearUserState();
+              if (current.selection) {
+                landingTask.current = {
+                  task: current.selection.task,
+                  expiresAt: Date.now() + landingTaskMaxAgeMs,
+                };
+              }
+              setMode("login");
+              setError(
+                error instanceof MaxWebSessionError
+                  ? `Аккаунт создан. ${maxWebSessionError}`
+                  : "Аккаунт создан. Не удалось загрузить кабинет — войдите с вашим паролем.",
+              );
+            }
+            return;
+          }
+        }
         const flow = analytics.prepareRegistrationSuccess(
           registrationAnalytics.current,
           authenticated.user,
@@ -1309,10 +1375,11 @@ export default function CityGoHome({
     setError("");
     setBusy(true);
     try {
-      const result = await createClient("/api", {
+      const result = await createWebClient({
         signal: () => ticket.signal,
       }).miniAppSignIn(miniApp.provider, miniApp.initData);
       ticket.check();
+      await verifyMaxWebSession(result.user.id, ticket);
       const selection =
         selectedTask && Date.now() < selectedTask.expiresAt
           ? {
@@ -1336,7 +1403,10 @@ export default function CityGoHome({
         const message =
           cause instanceof Error ? cause.message : "Не удалось войти.";
         setError(
-          message + " Войдите с паролем или откройте мини-приложение заново.",
+          cause instanceof MaxWebSessionError
+            ? message
+            : message +
+                " Войдите с паролем или откройте мини-приложение заново.",
         );
       }
     } finally {
@@ -1361,7 +1431,7 @@ export default function CityGoHome({
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
       // Independent revocation request: closing the UI lifetime must not cancel it.
-      await createClient("/api", { signal: () => controller.signal }).logout();
+      await createWebClient({ signal: () => controller.signal }).logout();
       if (ticket.active()) {
         trackProductEvent("logout_completed");
         setNotice("Вы вышли из аккаунта.");
@@ -2210,10 +2280,19 @@ export default function CityGoHome({
               {miniApp?.initData && (
                 <Button
                   variant="secondary"
-                  disabled={busy || logoutUnconfirmed}
+                  disabled={busy || logoutUnconfirmed || maxWebStorageDenied}
                   onClick={() => void signInWithMessenger()}
                 >
                   Войти через {messengerNames[miniApp.provider]}
+                </Button>
+              )}
+              {maxWebStorageDenied && openBrowserSignIn && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={openBrowserSignIn}
+                >
+                  Открыть CityGo в браузере
                 </Button>
               )}
               <Button
@@ -2637,7 +2716,7 @@ export default function CityGoHome({
                   choice.ticket.check();
                   if (choice.sequence !== aiModeChoiceSequence.current)
                     return false;
-                  const fresh = await createClient("/api", {
+                  const fresh = await createWebClient({
                     signal: () =>
                       AbortSignal.any([signal, choice.ticket.signal]),
                   }).dashboard();

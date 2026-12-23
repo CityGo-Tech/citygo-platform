@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, Field } from "@citygo/ui-web";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { FavoriteMessageContext } from "./favorite-message-context";
 import {
   createMessageSearchResource,
@@ -93,7 +93,7 @@ function SearchDialog({
       ...scope,
       sessionSignal: signal,
       load: (search, before, requestSignal) =>
-        createClient("/api", {
+        createWebClient({
           signal: () => requestSignal,
         }).searchConversationMessages(scope.threadId, search, before),
       publish: setState,

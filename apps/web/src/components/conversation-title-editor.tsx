@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ConversationTitle } from "@citygo/contracts";
 import { conversationCustomTitleSchema } from "@citygo/contracts";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { Button, Card, Field } from "@citygo/ui-web";
 import {
   createConversationTitleEditor,
@@ -47,7 +47,7 @@ export function ConversationTitleEditor({
     const element = dialog.current;
     const abort = new AbortController();
     const signal = AbortSignal.any([source.signal, abort.signal]);
-    const client = createClient("/api", { signal: () => signal });
+    const client = createWebClient({ signal: () => signal });
     const value = createConversationTitleEditor(
       client,
       source.userId,

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { Button, Card } from "@citygo/ui-web";
 import type { AiModeId } from "@citygo/contracts";
 import {
@@ -60,7 +60,7 @@ export function AssistantContextPanel(props: {
         enabled: true,
       }),
       read: (signal) =>
-        createClient("/api", { signal: () => signal }).previewAssistantContext({
+        createWebClient({ signal: () => signal }).previewAssistantContext({
           threadId,
           draft,
           contextVersion: "model_window_memory_v1",

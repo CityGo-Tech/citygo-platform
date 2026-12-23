@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import {
-  createClient,
   createPersonalPlanHistoryResource,
   type PlanHistoryState,
 } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type { PersonalPlanHistoryEntry } from "@citygo/contracts";
 import { Button, Card } from "@citygo/ui-web";
 import styles from "./plan-history.module.css";
@@ -162,12 +162,12 @@ export function PlanItemHistory({
       itemId,
       signal: AbortSignal.any([sessionSignal, controller.signal]),
       read: (before, signal) =>
-        createClient("/api", { signal: () => signal }).personalPlanHistory(
+        createWebClient({ signal: () => signal }).personalPlanHistory(
           itemId,
           before,
         ),
       restore: (command, signal) =>
-        createClient("/api", {
+        createWebClient({
           signal: () => signal,
         }).restorePersonalPlanRevision(itemId, command),
       publish: (state) =>

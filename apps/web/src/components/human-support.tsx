@@ -1,7 +1,7 @@
 "use client";
 import { SupportReplies } from "@citygo/admin";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import {
   supportRequestBodySchema,
   supportRequestBodyLength,
@@ -61,7 +61,7 @@ export function HumanSupportPanel({
     const current = createHumanSupportResource({
       userId,
       signal,
-      client: createClient("/api", { signal: () => signal }),
+      client: createWebClient({ signal: () => signal }),
       operationId: () => crypto.randomUUID(),
       publish: (value) =>
         setSnapshot({ owner: userId, signal: sessionSignal, value }),

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type { FavoriteMessage } from "@citygo/contracts";
 import { AssistantMessage, Button, Card } from "@citygo/ui-web";
 import { agentNames } from "./agent-names";
@@ -65,14 +65,14 @@ export function FavoriteMessageContext({
     focused.current = false;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
-    const api = createClient("/api", { signal: () => signal });
+    const api = createWebClient({ signal: () => signal });
     const value = createFavoriteContextResource({
       userId,
       threadId: source.threadId,
       messageId: source.id,
       sessionSignal: signal,
       context: (requestSignal) =>
-        createClient("/api", {
+        createWebClient({
           signal: () => requestSignal,
         }).conversationMessageContext(source.threadId, source.id),
       older: (before) => api.conversationMessages(source.threadId, before),

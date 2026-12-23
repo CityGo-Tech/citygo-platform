@@ -5,6 +5,8 @@ import {
   createSessionStorage,
   clearSessionAndRevoke,
   createSessionLogout,
+  notifyBrowserSessionChange,
+  subscribeBrowserSessionChange,
   StaleSessionError,
 } from "./session.js";
 import { createClient } from "./index.js";
@@ -33,6 +35,34 @@ test("session change aborts old work and owner changes are explicit", () => {
   assert.equal(session.ownerChanged("B"), false);
   session.reset();
   assert.equal(session.hasOwner(), false);
+});
+
+test("MAX Web session changes do not sign out an ordinary Web tab", (t) => {
+  const browser = Object.assign(new EventTarget(), {
+    localStorage: { setItem() {} },
+  });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: browser,
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "window");
+  });
+  const web = t.mock.fn();
+  const max = t.mock.fn();
+  const stopWeb = subscribeBrowserSessionChange(web);
+  const stopMax = subscribeBrowserSessionChange(max, "max-web");
+  try {
+    notifyBrowserSessionChange("max-web");
+    assert.equal(web.mock.callCount(), 0);
+    assert.equal(max.mock.callCount(), 1);
+    notifyBrowserSessionChange();
+    assert.equal(web.mock.callCount(), 1);
+    assert.equal(max.mock.callCount(), 1);
+  } finally {
+    stopWeb();
+    stopMax();
+  }
 });
 
 test("late JSON and late 401 from A cannot expire or populate B", async (t) => {

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type {
   AgentKey,
   ResultDiscussionParams,
@@ -62,7 +62,7 @@ export function ResultDiscussionDialog({
       selection,
       sessionSignal,
       read: (signal) =>
-        createClient("/api", { signal: () => signal }).resultDiscussionSource(
+        createWebClient({ signal: () => signal }).resultDiscussionSource(
           selection,
         ),
       publish: (next) => {
