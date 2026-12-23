@@ -10,9 +10,6 @@ import {
   type ServerResponse,
 } from "node:http";
 import { createServer } from "node:https";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   chromium,
   expect,
@@ -69,6 +66,7 @@ function localNext(
   browserResponse: ServerResponse,
   url: URL,
   requests: ObservedRequest[],
+  discardSessionCookie: boolean,
 ) {
   const headers = { ...browserRequest.headers };
   requests.push({
@@ -91,6 +89,10 @@ function localNext(
     },
     (response) => {
       const responseHeaders = { ...response.headers };
+      // Simulate a browser that discards the session after a successful login.
+      if (discardSessionCookie && url.pathname === signInPath) {
+        delete responseHeaders["set-cookie"];
+      }
       // Nginx smoke verifies the deployed headers. Replay this one framing
       // policy while leaving the Next/API response and browser transport intact.
       if (
@@ -113,7 +115,11 @@ function localNext(
   browserRequest.pipe(request);
 }
 
-async function embeddedFixture(linked: boolean, startWithTask: boolean) {
+async function embeddedFixture(
+  linked: boolean,
+  startWithTask: boolean,
+  discardSessionCookie: boolean,
+) {
   const requests: ObservedRequest[] = [];
   let initData = launchData(linked, startWithTask);
   const outboundLinks: string[] = [];
@@ -137,7 +143,9 @@ async function embeddedFixture(linked: boolean, startWithTask: boolean) {
           url.searchParams.get("page") === "web" ? "/" : "/mini/max";
         response.setHeader("content-type", "text/html");
         response.end(
-          `<!doctype html><iframe title="CityGo fixture" credentialless sandbox="${sandbox}" src="${cityGo}${target}#WebAppData=fixture"></iframe>
+          `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+            <style>body { margin: 0 } iframe { display: block; width: 100%; height: 100dvh; border: 0 }</style>
+            <iframe title="CityGo fixture" credentialless sandbox="${sandbox}" src="${cityGo}${target}#WebAppData=fixture"></iframe>
             <script>window.addEventListener('message', (event) => {
               if (event.origin === '${cityGo}' && typeof event.data?.fixtureOpenLink === 'string') {
                 void fetch('/fixture-open-link?url=' + encodeURIComponent(event.data.fixtureOpenLink));
@@ -158,7 +166,7 @@ async function embeddedFixture(linked: boolean, startWithTask: boolean) {
         return;
       }
       if (origin === cityGo && url.origin === cityGo) {
-        localNext(request, response, url, requests);
+        localNext(request, response, url, requests, discardSessionCookie);
         return;
       }
       response.writeHead(404).end();
@@ -192,18 +200,22 @@ async function embeddedFixture(linked: boolean, startWithTask: boolean) {
 const test = base.extend<{
   linkedMaxAccount: boolean;
   startWithTask: boolean;
-  cookiesDisabled: boolean;
+  discardSessionCookie: boolean;
   maxWebFixture: Awaited<ReturnType<typeof embeddedFixture>> & { page: Page };
 }>({
   linkedMaxAccount: [true, { option: true }],
   startWithTask: [false, { option: true }],
-  cookiesDisabled: [false, { option: true }],
+  discardSessionCookie: [false, { option: true }],
   maxWebFixture: async (
-    { linkedMaxAccount, startWithTask, cookiesDisabled },
+    { linkedMaxAccount, startWithTask, discardSessionCookie },
     use,
     testInfo,
   ) => {
-    const fixture = await embeddedFixture(linkedMaxAccount, startWithTask);
+    const fixture = await embeddedFixture(
+      linkedMaxAccount,
+      startWithTask,
+      discardSessionCookie,
+    );
     try {
       const { launchOptions, viewport, isMobile, hasTouch, userAgent } =
         testInfo.project.use;
@@ -212,8 +224,10 @@ const test = base.extend<{
         args: [...(launchOptions?.args ?? []), ...fixture.browserArgs],
       };
       const device = { viewport, isMobile, hasTouch, userAgent };
-      const execute = async (context: BrowserContext) => {
-        if (!cookiesDisabled) {
+      const browser = await chromium.launch(options);
+      try {
+        const context: BrowserContext = await browser.newContext(device);
+        if (!discardSessionCookie) {
           // The real first-party cookie must stay outside the credentialless frame.
           await context.addCookies([
             {
@@ -227,38 +241,8 @@ const test = base.extend<{
           ]);
         }
         await use({ ...fixture, page: await context.newPage() });
-      };
-      if (!cookiesDisabled) {
-        const browser = await chromium.launch(options);
-        try {
-          await execute(await browser.newContext(device));
-        } finally {
-          await browser.close();
-        }
-      } else {
-        const profile = await mkdtemp(
-          join(tmpdir(), "citygo-max-cookie-fixture-"),
-        );
-        try {
-          await mkdir(join(profile, "Default"));
-          await writeFile(
-            join(profile, "Default", "Preferences"),
-            JSON.stringify({
-              profile: { default_content_setting_values: { cookies: 2 } },
-            }),
-          );
-          const context = await chromium.launchPersistentContext(profile, {
-            ...options,
-            ...device,
-          });
-          try {
-            await execute(context);
-          } finally {
-            await context.close();
-          }
-        } finally {
-          await rm(profile, { recursive: true, force: true, maxRetries: 3 });
-        }
+      } finally {
+        await browser.close();
       }
     } finally {
       await fixture.close();
@@ -351,6 +335,16 @@ test("the credentialless MAX web iframe signs in with a scoped cookie and reopen
     fixture.requests.filter((request) => request.path === signInPath),
   ).toHaveLength(0);
   await signedIn(page);
+  const child = frame(page);
+  const legal = child.getByRole("link", { name: "Правовые документы" });
+  await expect(legal).toHaveAttribute("href", "/legal");
+  await expect(legal).toHaveAttribute("target", "_blank");
+  await child.getByRole("button", { name: "Чеки", exact: true }).click();
+  await expect(child.getByText(/^Чеков пока нет\./)).toBeVisible();
+  await child
+    .getByRole("button", { name: "Вернуться в приложение", exact: true })
+    .click();
+  await expect(child.getByText(fixtureEmail, { exact: true })).toBeVisible();
   expect(
     fixture.requests.find((request) => request.path === signInPath),
   ).toMatchObject({ marker: "max-web", cookieNames: [] });
@@ -380,7 +374,6 @@ test("the credentialless MAX web iframe signs in with a scoped cookie and reopen
     fixture.requests.filter((request) => request.path === signInPath),
   ).toHaveLength(2);
 
-  const child = frame(page);
   await child.getByRole("button", { name: "Выйти", exact: true }).click();
   const loggedOut = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/v1/auth/logout",
@@ -434,11 +427,14 @@ test.describe("unlinked account", () => {
       .getByRole("button", { name: "Войти через MAX", exact: true })
       .click();
     expect((await failed).status()).toBe(401);
-    await child.getByLabel("Email", { exact: true }).fill(fixtureEmail);
+    await child
+      .getByLabel("Логин или электронная почта", { exact: true })
+      .fill(fixtureEmail);
     await child
       .getByLabel("Пароль", { exact: true })
       .fill("synthetic-max-iframe-password");
     await child.getByRole("button", { name: "Войти", exact: true }).click();
+    await child.getByRole("button", { name: "Не сейчас", exact: true }).click();
     await expect(
       child.getByRole("navigation", { name: "Личный кабинет CityGo" }),
     ).toBeVisible();
@@ -467,9 +463,9 @@ test.describe("launch task", () => {
   });
 });
 
-test.describe("cookies disabled", () => {
-  test.use({ startWithTask: true, cookiesDisabled: true });
-  test("offers ordinary CityGo sign-in when Chromium blocks the session cookie", async ({
+test.describe("session cookie discarded", () => {
+  test.use({ startWithTask: true, discardSessionCookie: true });
+  test("offers ordinary CityGo sign-in when the session cookie is absent after login", async ({
     maxWebFixture: fixture,
   }) => {
     const { page } = fixture;

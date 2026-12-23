@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import {
   creditUserIdSchema,
   type OwnerNpdReceiptTask,
@@ -14,7 +14,7 @@ import {
 } from "./owner-receipts-state";
 
 async function loadOwnerReceipts(signal: AbortSignal) {
-  return createClient("/api", { signal: () => signal }).npdReceipts();
+  return createWebClient({ signal: () => signal }).npdReceipts();
 }
 
 function observedDate(value: string) {
