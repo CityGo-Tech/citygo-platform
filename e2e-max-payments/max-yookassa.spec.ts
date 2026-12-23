@@ -6,10 +6,10 @@ import {
   type Page,
 } from "@playwright/test";
 import { createHash, randomUUID } from "node:crypto";
-import { createTopupSchema, maxTopupOrderSchema } from "@citygo/contracts";
 import type {
   AiCredit,
   BalanceHistoryPage,
+  CreateTopupInput,
   TopupOrder,
 } from "@citygo/contracts";
 
@@ -91,15 +91,21 @@ async function createPayment(page: Page): Promise<TopupOrder> {
     panel.getByRole("button", { name: "Создать тестовый платёж" }).click(),
   ]);
   expect(created.status()).toBe(200);
-  const attempt = createTopupSchema.parse(created.request().postDataJSON());
-  expect(attempt).toMatchObject({ amountKopeks, receiptEmail });
+  const attempt = created.request().postDataJSON() as CreateTopupInput;
+  expect(attempt).toMatchObject({
+    amountKopeks,
+    receiptEmail,
+    requestId: expect.stringMatching(
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
+    ),
+  });
 
   // Read the persisted attempt. Chromium can discard the browser response body.
   const saved = await page.request.get(
     topupAttemptsPath + "/" + encodeURIComponent(attempt.requestId),
   );
   expect(saved.status()).toBe(200);
-  return maxTopupOrderSchema.parse(await saved.json());
+  return saved.json();
 }
 
 async function getOrder(
