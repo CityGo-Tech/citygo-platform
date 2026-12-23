@@ -251,7 +251,8 @@ class Validation(unittest.TestCase):
                           s.CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_PROFILE,
                           s.CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_ASSISTANT_MODES_PROFILE,
                           s.CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_ASSISTANT_MODES_GIGACHAT_FLAT3_PROFILE,
-                          s.POSTPAY_ACTUAL_PROFILE, s.POSTPAY_CONTEXT64_PROFILE, s.POSTPAY_MEMORY_PROFILE, s.POSTPAY_NATIVE_SEARCH_PROFILE})
+                          s.POSTPAY_ACTUAL_PROFILE, s.POSTPAY_CONTEXT64_PROFILE, s.POSTPAY_MEMORY_PROFILE,
+                          s.POSTPAY_NATIVE_SEARCH_PROFILE, s.POSTPAY_NATIVE_SEARCH_MAX_PROFILE})
         for key in value:
             missing = dict(value); del missing[key]
             with self.subTest(missing=key), self.assertRaises(b.BackupError): validate(missing)
@@ -911,7 +912,7 @@ class Validation(unittest.TestCase):
                        {"AI_MINIMUM_FIXED_FEE": "disabled"}, {"AI_MAXIMUM_REASONING_EFFORT": "high"},
                        {"YOOKASSA_FISCAL_PROFILE": "disabled"}, {"PHONE_SMS_GLOBAL_TOTAL_LIMIT": "1"}):
             with self.subTest(change=change), self.assertRaises(b.BackupError): validate({**value, **change})
-        for old in set(s.PROFILE_VERSIONS) - {profile}:
+        for old in set(s.PROFILE_VERSIONS) - set(s.POSTPAY_NATIVE_SEARCH_PROFILES):
             before = {"DATABASE_URL": value["DATABASE_URL"]} if old == s.PROFILE else routerai_fixture(old)
             self.assertEqual(validate(before, old), encoded(before))
             with self.subTest(old=old), self.assertRaises(b.BackupError): validate(value, old)
@@ -943,9 +944,47 @@ class Validation(unittest.TestCase):
         self.assertNotIn("ports", spec["services"]["api"])
         self.assertNotIn("secrets", spec["services"]["web"])
 
+    def test_v18_max_only_uses_a_separately_approved_secret(self):
+        profile = s.POSTPAY_NATIVE_SEARCH_MAX_PROFILE
+        old_profile = s.POSTPAY_NATIVE_SEARCH_PROFILE
+        old = routerai_fixture(old_profile)
+        value = routerai_fixture(profile)
+        key = s.MAX_TOKEN_KEY
+        self.assertEqual(value, {**old, key: "offline-synthetic-max-token"})
+        self.assertEqual(s.PROFILE_VERSIONS[profile], 18)
+        self.assertEqual(s.profile_environment(profile),
+                         {"LLM_PROVIDER": "routerai", "CITYGO_AI_PROFILE": "postpay-native-search-max-v1"})
+
+        def validate(data, selected=profile):
+            with patch.object(t, "read_file", return_value=encoded(data)):
+                return s.api_secret("/unused", selected)
+
+        self.assertEqual(validate(value), encoded(value))
+        self.assertEqual(validate(old, old_profile), encoded(old))
+        with self.assertRaises(b.BackupError): validate(value, old_profile)
+        with self.assertRaises(b.BackupError): validate(old)
+        for change in ({"TELEGRAM_MINI_APP_BOT_TOKEN": value[key]}, {key: "x" * 15}, {key: "x" * 513},
+                       {key: value[key] + " "}, {key: value[key] + "\u00e9"}, {key: value[key] + "\n"},
+                       {"YOOKASSA_MODE": "disabled"}, {"AI_MAXIMUM_WEB_SEARCH": "disabled"}):
+            with self.subTest(key=next(iter(change))), self.assertRaises(b.BackupError): validate({**value, **change})
+        for length in (16, 512):
+            boundary = {**value, key: "x" * length}
+            self.assertEqual(validate(boundary), encoded(boundary))
+
+        now = int(time.time())
+        permission = {"version": 18, "purpose": "citygo-release-start", "profile": profile,
+                      "migration_approval_sha256": "a" * 64, "api_secret_sha256": t.sha256(encoded(value)),
+                      "web_network_id": WEB_NETWORK, "approved_at": now - 1, "expires_at": now + 100,
+                      "allow_start": True, "allow_traffic": False}
+        self.assertEqual(s.approval(encoded(permission), now), permission)
+        with self.assertRaises(b.BackupError): s.approval(encoded({**permission, "version": 17}), now)
+        self.assertNotEqual(t.sha256(encoded(old)), permission["api_secret_sha256"])
+
 
 
 def routerai_fixture(profile=s.ROUTERAI_PROFILE):
+    if profile == s.POSTPAY_NATIVE_SEARCH_MAX_PROFILE:
+        return {**routerai_fixture(s.POSTPAY_NATIVE_SEARCH_PROFILE), s.MAX_TOKEN_KEY: "offline-synthetic-max-token"}
     if profile == s.POSTPAY_NATIVE_SEARCH_PROFILE:
         return json.loads((Path(__file__).resolve().parent.parent / "fixtures" /
                            "postpay-native-search-profile.fixture.json").read_bytes())

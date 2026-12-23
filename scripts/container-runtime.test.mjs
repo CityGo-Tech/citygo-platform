@@ -1803,6 +1803,80 @@ test("v17 native search is separately mounted and cannot enter an older profile 
     );
 });
 
+test("v18 mounts only a valid MAX bot token without widening v17", (t) => {
+  const directory = fixture(t);
+  const oldMarker = "postpay-native-search-v1";
+  const marker = "postpay-native-search-max-v1";
+  const key = "MAX_MINI_APP_BOT_TOKEN";
+  const telegramKey = "TELEGRAM_MINI_APP_BOT_TOKEN";
+  const baseline = JSON.parse(
+    readFileSync(
+      join(root, "deploy/fixtures/postpay-native-search-profile.fixture.json"),
+      "utf8",
+    ),
+  );
+  mkdirSync(join(directory, "certs"));
+  copyFileSync(
+    join(root, "deploy/certificates/russian-trusted-root.crt"),
+    join(directory, "certs/russian-trusted-root.crt"),
+  );
+  const spec = (data, profile = marker, mode = "api", ambient = {}) => {
+    writeFileSync(join(directory, "api.json"), JSON.stringify(data));
+    return containerSpec(
+      mode,
+      {
+        CITYGO_MOUNTED_CONFIG: "1",
+        CITYGO_AI_PROFILE: profile,
+        LLM_PROVIDER: "routerai",
+        ...ambient,
+      },
+      directory,
+      directory,
+    );
+  };
+  const token = "offline-synthetic-max-token";
+  const mounted = { ...baseline, [key]: token };
+  const env = spec(mounted).env;
+  assert.equal(env[key], token);
+  assert.equal(env[telegramKey], undefined);
+  for (const [name, value] of Object.entries(baseline))
+    assert.equal(env[name], value);
+  assert.equal(spec(baseline, oldMarker).env[key], undefined);
+  assert.throws(() => spec(mounted, oldMarker), /Invalid mounted/);
+  assert.throws(() => spec(baseline), /Invalid mounted/);
+  assert.throws(
+    () => spec({ ...mounted, [telegramKey]: token }),
+    /Invalid mounted/,
+  );
+  for (const invalid of [
+    "",
+    "x".repeat(15),
+    "x".repeat(513),
+    `${token} `,
+    `${token}\u00e9`,
+    `${token}\n`,
+  ])
+    assert.throws(
+      () => spec({ ...mounted, [key]: invalid }),
+      /Invalid mounted/,
+    );
+  for (const length of [16, 512])
+    assert.equal(
+      spec({ ...mounted, [key]: "x".repeat(length) }).env[key].length,
+      length,
+    );
+  for (const mode of ["web", "worker", "migrate", "migrate-release"])
+    assert.throws(
+      () => spec(mounted, marker, mode),
+      /Invalid container AI profile/,
+    );
+  for (const scope of ["web", "build", "mobile", "worker", "migrator"])
+    assert.equal(
+      serviceEnv(scope, { directory, inherited: env, loadFiles: false })[key],
+      undefined,
+    );
+});
+
 test("all mounted profiles, including disabled, refuse ambient verification prefixes", (t) => {
   const directory = fixture(t);
   for (const mode of ["api", "worker", "migrate"])
@@ -1828,6 +1902,8 @@ test("all mounted profiles, including disabled, refuse ambient verification pref
       "AI_MODES_PRODUCTION_POLICY_ID",
       "AI_CONTEXT_STRATEGY",
       "AI_MAXIMUM_WEB_SEARCH",
+      "MAX_MINI_APP_BOT_TOKEN",
+      "TELEGRAM_MINI_APP_BOT_TOKEN",
     ])
       assert.throws(
         () =>
