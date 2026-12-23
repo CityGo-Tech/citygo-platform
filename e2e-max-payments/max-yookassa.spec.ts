@@ -80,15 +80,21 @@ async function createPayment(page: Page): Promise<TopupOrder> {
   });
   await panel.getByLabel("Сумма пополнения").fill(String(amountKopeks / 100));
   await panel.getByLabel("Email для чека").fill(receiptEmail);
-  const created = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === topupsPath &&
-      response.request().method() === "POST",
-  );
-  await panel.getByRole("button", { name: "Создать тестовый платёж" }).click();
-  const response = await created;
-  expect(response.status()).toBe(200);
-  return response.json();
+  const created = page
+    .waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === topupsPath &&
+        response.request().method() === "POST",
+    )
+    .then(async (response) => {
+      expect(response.status()).toBe(200);
+      return (await response.json()) as TopupOrder;
+    });
+  const [order] = await Promise.all([
+    created,
+    panel.getByRole("button", { name: "Создать тестовый платёж" }).click(),
+  ]);
+  return order;
 }
 
 async function getOrder(

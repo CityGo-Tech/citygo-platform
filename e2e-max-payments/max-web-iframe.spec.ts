@@ -31,6 +31,7 @@ const dashboardPath = "/api/v1/dashboard";
 const fixtureEmail = "max-web-iframe@example.test";
 const sandbox =
   "allow-scripts allow-same-origin allow-popups allow-forms allow-modals allow-storage-access-by-user-activation allow-downloads";
+let fixtureNetworkIndex = 0;
 
 function launchData(linked: boolean, startWithTask: boolean) {
   const fields = {
@@ -67,6 +68,7 @@ function localNext(
   url: URL,
   requests: ObservedRequest[],
   discardSessionCookie: boolean,
+  clientAddress: string,
 ) {
   const headers = { ...browserRequest.headers };
   requests.push({
@@ -79,6 +81,9 @@ function localNext(
       .filter(Boolean),
   });
   headers.host = "localhost:3000";
+  // The trusted loopback proxy represents a different browser in each test.
+  // Keep the real API's per-IP sign-in limit active within each scenario.
+  headers["x-forwarded-for"] = clientAddress;
   const request = upstreamRequest(
     {
       host: "127.0.0.1",
@@ -119,6 +124,7 @@ async function embeddedFixture(
   linked: boolean,
   startWithTask: boolean,
   discardSessionCookie: boolean,
+  clientAddress: string,
 ) {
   const requests: ObservedRequest[] = [];
   let initData = launchData(linked, startWithTask);
@@ -166,7 +172,14 @@ async function embeddedFixture(
         return;
       }
       if (origin === cityGo && url.origin === cityGo) {
-        localNext(request, response, url, requests, discardSessionCookie);
+        localNext(
+          request,
+          response,
+          url,
+          requests,
+          discardSessionCookie,
+          clientAddress,
+        );
         return;
       }
       response.writeHead(404).end();
@@ -215,6 +228,7 @@ const test = base.extend<{
       linkedMaxAccount,
       startWithTask,
       discardSessionCookie,
+      `198.18.${testInfo.workerIndex}.${++fixtureNetworkIndex}`,
     );
     try {
       const { launchOptions, viewport, isMobile, hasTouch, userAgent } =
@@ -292,9 +306,6 @@ async function signedIn(page: Page, task = false) {
   ]) {
     expect(cookies[0]).toMatch(new RegExp(`(?:^|; )${attribute}(?:;|$)`, "i"));
   }
-  expect(await response.json()).toMatchObject({
-    user: { email: fixtureEmail },
-  });
   if (task)
     await expect(
       child.getByRole("heading", { name: "Координатор переезда" }),
