@@ -6,6 +6,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { createHash, randomUUID } from "node:crypto";
+import { createTopupSchema, maxTopupOrderSchema } from "@citygo/contracts";
 import type {
   AiCredit,
   BalanceHistoryPage,
@@ -13,6 +14,7 @@ import type {
 } from "@citygo/contracts";
 
 const topupsPath = "/api/v1/mini-apps/max/payments/topups";
+const topupAttemptsPath = "/api/v1/mini-apps/max/payments/topup-attempts";
 const refundsPath = "/api/v1/admin/payments/refunds";
 const testPaymentLabel = "Тестовое пополнение";
 const maxSdk = "https://st.max.ru/js/max-web-app.js";
@@ -80,21 +82,24 @@ async function createPayment(page: Page): Promise<TopupOrder> {
   });
   await panel.getByLabel("Сумма пополнения").fill(String(amountKopeks / 100));
   await panel.getByLabel("Email для чека").fill(receiptEmail);
-  const created = page
-    .waitForResponse(
+  const [created] = await Promise.all([
+    page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === topupsPath &&
         response.request().method() === "POST",
-    )
-    .then(async (response) => {
-      expect(response.status()).toBe(200);
-      return (await response.json()) as TopupOrder;
-    });
-  const [order] = await Promise.all([
-    created,
+    ),
     panel.getByRole("button", { name: "Создать тестовый платёж" }).click(),
   ]);
-  return order;
+  expect(created.status()).toBe(200);
+  const attempt = createTopupSchema.parse(created.request().postDataJSON());
+  expect(attempt).toMatchObject({ amountKopeks, receiptEmail });
+
+  // Read the persisted attempt. Chromium can discard the browser response body.
+  const saved = await page.request.get(
+    topupAttemptsPath + "/" + encodeURIComponent(attempt.requestId),
+  );
+  expect(saved.status()).toBe(200);
+  return maxTopupOrderSchema.parse(await saved.json());
 }
 
 async function getOrder(
