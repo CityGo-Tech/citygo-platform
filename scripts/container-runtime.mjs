@@ -160,7 +160,11 @@ const postpayNativeSearchFixed = {
   ...postpayMemoryFixed,
   AI_MAXIMUM_WEB_SEARCH: "routerai_native_postpay_v1",
 };
+// v18 adds only the MAX launch credential to the separately approved mount.
+const maxMiniAppProfile = "postpay-native-search-max-v1";
+const maxMiniAppTokenKey = "MAX_MINI_APP_BOT_TOKEN";
 const routerAiProfiles = {
+  [maxMiniAppProfile]: postpayNativeSearchFixed,
   "postpay-native-search-v1": postpayNativeSearchFixed,
   "postpay-memory-v1": postpayMemoryFixed,
   "postpay-context64-v1": postpayContext64Fixed,
@@ -185,12 +189,13 @@ const routerAiProfiles = {
   "routerai-citygo-10x-yookassa-live-cn-fiscal-overdraft-postbox-email-prostosms-unlimited-assistant-modes-gigachat-flat3-v1":
     citygo10xLiveCnFiscalOverdraftEmailProstoUnlimitedAssistantModesGigaFixed,
 };
-const routerAiKeys = (fixed) => [
+const routerAiKeys = (fixed, withMaxToken) => [
   "DATABASE_URL",
   "ADMIN_USER_IDS",
   "ROUTERAI_API_KEY",
   "ROUTERAI_DATA_NOTICE",
   "ROUTERAI_PRODUCTION_POLICY_ID",
+  ...(withMaxToken ? [maxMiniAppTokenKey] : []),
   ...Object.keys(fixed),
   ...Object.keys(routerAiLimits),
   ...(fixed.AI_ASSISTANT_MODES === "enabled"
@@ -250,8 +255,8 @@ function canonicalGigaCredentials(value) {
   );
 }
 
-function validateRouterAi(value, fixed) {
-  const keys = routerAiKeys(fixed);
+function validateRouterAi(value, fixed, withMaxToken) {
+  const keys = routerAiKeys(fixed, withMaxToken);
   if (
     Object.keys(value).length !== keys.length ||
     keys.some(
@@ -262,6 +267,7 @@ function validateRouterAi(value, fixed) {
         [...value[key]].some((char) => char.charCodeAt(0) < 32),
     ) ||
     Object.entries(fixed).some(([key, setting]) => value[key] !== setting) ||
+    (withMaxToken && !/^[\x21-\x7e]{16,512}$/.test(value[maxMiniAppTokenKey])) ||
     Object.entries(routerAiLimits).some(
       ([key, maximum]) =>
         !/^(0|[1-9][0-9]{0,6})$/.test(value[key]) ||
@@ -335,10 +341,11 @@ export function containerSpec(
   const { scope, args } = modes[mode];
   let secrets = {};
   const profile = inherited.CITYGO_AI_PROFILE;
+  const withMaxToken = profile === maxMiniAppProfile;
   if (
     inherited.CITYGO_MOUNTED_CONFIG !== undefined &&
     Object.keys(inherited).some((key) =>
-      /^(EMAIL_|POSTBOX_|PHONE_|SMS_|PROSTOSMS_|AI_ASSISTANT_MODES$|AI_MINIMUM_FIXED_FEE$|AI_MAXIMUM_REASONING_EFFORT$|AI_MODES_|AI_CUSTOMER_BILLING_MODE$|AI_REQUEST_COST_LIMIT_MODE$|AI_CONTEXT_STRATEGY$|AI_MAXIMUM_WEB_SEARCH$)/.test(
+      /^(EMAIL_|POSTBOX_|PHONE_|SMS_|PROSTOSMS_|AI_ASSISTANT_MODES$|AI_MINIMUM_FIXED_FEE$|AI_MAXIMUM_REASONING_EFFORT$|AI_MODES_|AI_CUSTOMER_BILLING_MODE$|AI_REQUEST_COST_LIMIT_MODE$|AI_CONTEXT_STRATEGY$|AI_MAXIMUM_WEB_SEARCH$|(?:MAX|TELEGRAM)_MINI_APP_BOT_TOKEN$)/.test(
         key,
       ),
     )
@@ -385,7 +392,7 @@ export function containerSpec(
           ([key, value]) =>
             !(
               profile
-                ? routerAiKeys(routerAiProfiles[profile])
+                ? routerAiKeys(routerAiProfiles[profile], withMaxToken)
                 : secretKeys[mode]
             ).includes(key) ||
             typeof value !== "string" ||
@@ -395,7 +402,7 @@ export function containerSpec(
       )
         throw new Error();
       if (profile) {
-        validateRouterAi(secrets, routerAiProfiles[profile]);
+        validateRouterAi(secrets, routerAiProfiles[profile], withMaxToken);
         if (routerAiProfiles[profile].AI_MINIMUM_FIXED_FEE === "enabled") {
           const certificate = resolve(
             directory,

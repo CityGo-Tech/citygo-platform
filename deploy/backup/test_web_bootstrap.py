@@ -318,6 +318,7 @@ class Draft(unittest.TestCase):
             lambda c: c["services"]["web"]["environment"].update(PORT="3001"),
             lambda c: c["services"]["api"]["environment"].update(TRUSTED_PROXY_CIDRS="172.30.92.0/24"),
             lambda c: c["services"]["api"]["environment"].update(OPENAI_API_KEY="NEVER-EXPOSE-THIS-VALUE"),
+            lambda c: c["services"]["api"]["environment"].update(MAX_MINI_APP_BOT_TOKEN="NEVER-EXPOSE-THIS-VALUE"),
             lambda c: c["services"]["api"]["environment"].update(API_POOL_MAX="12"),
             lambda c: c["services"]["api"]["environment"].update(CITYGO_AI_PROFILE="unknown-profile"),
             lambda c: c["services"]["web"]["networks"]["web_api"].update(ipv4_address="172.30.92.20"),

@@ -611,4 +611,30 @@ class PostpayNativeSearchCutover(RouterAiCutover):
             self.assertIs(result["finish"][key], False)
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux protected MAX atomic cutover")
+class PostpayNativeSearchMaxCutover(RouterAiCutover):
+    profile = s.POSTPAY_NATIVE_SEARCH_MAX_PROFILE
+    marker = "postpay-native-search-max-v1"
+
+    def test_v18_pins_max_credential_only_to_api_without_opening_traffic(self):
+        result = self.finish()
+        raw = self.api.read_bytes()
+        token = json.loads(raw)[s.MAX_TOKEN_KEY]
+        startup = s.approval(self.start_approval.path.read_bytes(), time.time())
+        self.assertEqual(startup["version"], 18)
+        self.assertEqual(startup["api_secret_sha256"], t.sha256(raw))
+        self.assertEqual(self.plan["secrets"][str(self.api)], t.sha256(raw))
+        spec = json.loads(self.plan["files"]["compose.json"])
+        self.assertEqual(spec["services"]["api"]["environment"]["CITYGO_AI_PROFILE"], self.marker)
+        mounts = [service for service, config in spec["services"].items()
+                  for secret in config.get("secrets", ()) if isinstance(secret, dict) and secret.get("source") == "api_config"]
+        self.assertEqual(mounts, ["api"])
+        for contents in (self.plan["files"]["compose.json"].decode(), json.dumps(result)):
+            self.assertNotIn(s.MAX_TOKEN_KEY, contents)
+            self.assertNotIn(token, contents)
+        self.assertTrue(self.host.closed)
+        for key in ("traffic_authorized", "worker_authorized", "restart_authorized"):
+            self.assertIs(result["finish"][key], False)
+
+
 if __name__ == "__main__": unittest.main()

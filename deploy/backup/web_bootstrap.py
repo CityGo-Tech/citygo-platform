@@ -33,6 +33,7 @@ PROFILES = frozenset((
     "routerai-citygo-10x-yookassa-live-cn-fiscal-overdraft-postbox-email-prostosms-unlimited-assistant-modes-v1",
     "routerai-citygo-10x-yookassa-live-cn-fiscal-overdraft-postbox-email-prostosms-unlimited-assistant-modes-gigachat-flat3-v1",
     "postpay-actual-v1", "postpay-context64-v1", "postpay-memory-v1", "postpay-native-search-v1",
+    "postpay-native-search-max-v1",
 ))
 AUTHORIZES = {name: False for name in ("install", "stop", "recreate", "start", "reload", "traffic", "worker", "switch", "rollback")}
 PENDING_EVIDENCE = (
