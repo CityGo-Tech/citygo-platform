@@ -90,6 +90,10 @@ test("both ingress renderers limit MAX framing to the exact successful document"
       1,
     );
     assert.doesNotMatch(config, /location[^\n]*\/mini\/max/);
+    assert.match(
+      config,
+      /proxy_hide_header Referrer-Policy;\s*proxy_hide_header X-Content-Type-Options;/,
+    );
     const maintenance = config.slice(
       config.indexOf("    location @citygo_maintenance"),
     );

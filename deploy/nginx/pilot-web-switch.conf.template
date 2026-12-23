@@ -99,9 +99,10 @@ server {
         proxy_buffering off;
         proxy_request_buffering on;
         proxy_cache off;
-        # Emit one ingress policy instead of conflicting upstream DENY headers.
+        # Emit the public security headers once, at the ingress.
         proxy_hide_header X-Frame-Options;
         proxy_hide_header Referrer-Policy;
+        proxy_hide_header X-Content-Type-Options;
         # Preserve the application's own 503 body/contract when ingress is open.
         proxy_intercept_errors off;
         proxy_connect_timeout 5s;
