@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { root } from "./env.mjs";
 import { renderNginx } from "../deploy/render-pilot.mjs";
+import { renderWebSwitchNginx } from "../deploy/render-web-switch.mjs";
 import { assertMaintenanceResponse } from "./ingress-maintenance-smoke.mjs";
 
 test("rendered ingress is closed by default, not controlled by client input", () => {
@@ -51,12 +52,57 @@ test("maintenance preserves v1 legacy error and uses only server-generated reque
   assert.doesNotMatch(location, /proxy_pass|Retry-After/);
 });
 
-test("ingress allows framing only the empty paid document without bypassing maintenance", () => {
+test("both ingress renderers limit MAX framing to the exact successful document", () => {
+  for (const render of [renderNginx, renderWebSwitchNginx]) {
+    const config = render("pilot.example.test");
+    assert.ok(
+      config.includes(
+        [
+          'map "$request_method:$status:$request_uri" $citygo_max_web_frame {',
+          "    default 0;",
+          '    "~^(?:GET|HEAD):200:/mini/max(?:[?]|$)" 1;',
+          "}",
+        ].join("\n"),
+      ),
+    );
+    assert.match(
+      config,
+      /map "\$citygo_max_web_frame:\$uri:\$status" \$citygo_frame_options \{\s*default DENY;\s*~\^1: "";\s*0:\/paid-pixels\/frame\.html:200 SAMEORIGIN;\s*\}/,
+    );
+    assert.match(
+      config,
+      /map \$citygo_max_web_frame \$citygo_max_frame_ancestors \{\s*default "";\s*1 "frame-ancestors https:\/\/web\.max\.ru";\s*\}/,
+    );
+    assert.match(
+      config,
+      /map \$citygo_max_web_frame \$citygo_max_frame_cache_control \{\s*default "";\s*1 no-store;\s*\}/,
+    );
+    assert.match(
+      config,
+      /add_header Cache-Control \$citygo_max_frame_cache_control always;/,
+    );
+    assert.equal(
+      (
+        config.match(
+          /add_header Content-Security-Policy \$citygo_max_frame_ancestors always;/g,
+        ) ?? []
+      ).length,
+      1,
+    );
+    assert.doesNotMatch(config, /location[^\n]*\/mini\/max/);
+    const maintenance = config.slice(
+      config.indexOf("    location @citygo_maintenance"),
+    );
+    assert.match(maintenance, /add_header X-Frame-Options DENY always;/);
+    assert.doesNotMatch(
+      maintenance,
+      /citygo_max_web_frame|citygo_max_frame_ancestors|citygo_max_frame_cache_control/,
+    );
+  }
+});
+
+test("ingress preserves the referrer and paid framing rules without bypassing maintenance", () => {
   const config = renderNginx("pilot.example.test");
-  assert.match(
-    config,
-    /map "\$uri:\$status" \$citygo_frame_options \{\s*default DENY;\s*\/paid-pixels\/frame\.html:200 SAMEORIGIN;\s*\}/,
-  );
   assert.match(
     config,
     /map \$uri \$citygo_referrer_policy \{\s*default strict-origin-when-cross-origin;\s*\/landing\/start no-referrer;\s*~\^\/mini\/ no-referrer;\s*\/paid-pixels\/frame\.html no-referrer;\s*\/paid-pixels\/frame\.js no-referrer;\s*\}/,
