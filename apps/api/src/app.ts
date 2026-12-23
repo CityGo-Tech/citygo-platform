@@ -13,6 +13,7 @@ import { registerBalanceHistoryApi } from "./balance-history.js";
 import { registerConversationExport } from "./conversation-export.js";
 import { registerAssistantContext } from "./assistant-context.js";
 import Fastify, {
+  type FastifyReply,
   type FastifyRequest,
   type RouteHandlerMethod,
   type RouteShorthandOptions,
@@ -101,7 +102,13 @@ import {
   RouterAIInsufficientFundsError,
   type StreamingProvider,
 } from "@citygo/llm";
-import { hashPassword, verifyPassword, tokenHash, newToken } from "./auth.js";
+import {
+  hashPassword,
+  verifyPassword,
+  tokenHash,
+  maxWebSessionHash,
+  newToken,
+} from "./auth.js";
 import { createAiControl } from "./ai-control.js";
 import type { ProviderMap } from "./provider.js";
 import { createAiExecution } from "./ai-execution.js";
@@ -559,12 +566,22 @@ export async function buildApp(options: {
   const secure = config.NODE_ENV === "production";
   registerDrain(app, drain);
   const sessionName = secure ? "__Host-citygo" : "citygo";
+  const maxWebSessionName = "__Host-citygo-max";
+  const maxWebSessionHeader = "x-citygo-session-context";
+  const maxWebSessionAvailable =
+    !!config.MAX_MINI_APP_BOT_TOKEN &&
+    new URL(config.WEB_ORIGIN).protocol === "https:";
   const cookieOptions = {
     path: "/",
     httpOnly: true,
     secure,
     sameSite: "lax" as const,
-    maxAge: 7 * 86400,
+  };
+  const maxWebCookieOptions = {
+    ...cookieOptions,
+    secure: true,
+    sameSite: "none" as const,
+    partitioned: true,
   };
   await app.register(cookie);
   await app.register(cors, {
@@ -600,18 +617,33 @@ export async function buildApp(options: {
   const dummyHash = hashPassword(randomUUID());
   const bearer = (authorization?: string) =>
     authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
-  type SessionRequest = {
-    headers: { authorization?: string };
-    cookies: Record<string, string | undefined>;
-  };
+  type SessionRequest = Pick<FastifyRequest, "headers" | "cookies">;
+  function isMaxWeb(request: SessionRequest) {
+    return request.headers[maxWebSessionHeader] === "max-web";
+  }
+  function hashBrowserSession(request: SessionRequest, token: string) {
+    return isMaxWeb(request) ? maxWebSessionHash(token) : tokenHash(token);
+  }
+  function sessionTokenHash(request: SessionRequest) {
+    const token = isMaxWeb(request)
+      ? request.cookies[maxWebSessionName]
+      : (bearer(request.headers.authorization) ?? request.cookies[sessionName]);
+    return token ? hashBrowserSession(request, token) : undefined;
+  }
+  function setBrowserSession(reply: FastifyReply, token: string) {
+    const maxWeb = isMaxWeb(reply.request);
+    reply.setCookie(maxWeb ? maxWebSessionName : sessionName, token, {
+      ...(maxWeb ? maxWebCookieOptions : cookieOptions),
+      maxAge: 7 * 86400,
+    });
+  }
   async function authenticateSession(
     request: SessionRequest,
     allowPasswordChange = false,
     allowConsentRecovery = false,
   ) {
-    const token =
-      bearer(request.headers.authorization) ?? request.cookies[sessionName];
-    const user = token ? await repo.session(tokenHash(token)) : undefined;
+    const hash = sessionTokenHash(request);
+    const user = hash ? await repo.session(hash) : undefined;
     if (!user) throw new DomainError(401, "Войдите в аккаунт");
     const account = await accounts.info(user.id);
     if (!account) throw new DomainError(401, "Войдите в аккаунт");
@@ -638,6 +670,11 @@ export async function buildApp(options: {
         currentAiConsentRequired: consent.currentAiConsentRequired,
       },
       messengerProvider: user.messengerProvider,
+      // The request selects a cookie, never a messenger identity. Password and
+      // verified email sessions in the frame use MAX's product restrictions.
+      accessProvider: isMaxWeb(request)
+        ? ("max" as const)
+        : user.messengerProvider,
     };
   }
   async function authenticate(
@@ -657,6 +694,8 @@ export async function buildApp(options: {
     request: Parameters<typeof authenticate>[0],
     allowConsentRecovery = false,
   ) {
+    if (isMaxWeb(request))
+      throw new DomainError(403, "Действие недоступно в веб-версии MAX.");
     const user = await authenticate(request, false, allowConsentRecovery);
     if (user.role !== "admin" && user.role !== "super_admin")
       throw new DomainError(403, "Доступ только для администратора");
@@ -666,6 +705,24 @@ export async function buildApp(options: {
     reply
       .header("X-Content-Type-Options", "nosniff")
       .header("Cache-Control", "no-store");
+    if (request.headers[maxWebSessionHeader] !== undefined) {
+      if (
+        !isMaxWeb(request) ||
+        request.headers.authorization !== undefined ||
+        request.headers["x-citygo-client"] === "native"
+      ) {
+        throw new DomainError(400, "Недопустимый контекст входа.");
+      }
+      if (!maxWebSessionAvailable) {
+        throw new DomainError(503, "Вход в веб-версии MAX недоступен.");
+      }
+      if (
+        request.routeOptions.url?.startsWith("/v1/admin/") ||
+        request.url.startsWith("/v1/mini-apps/telegram/")
+      ) {
+        throw new DomainError(403, "Действие недоступно в веб-версии MAX.");
+      }
+    }
     if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return;
     // Exact machine-only webhook routes use their own payment verification.
     if (
@@ -953,8 +1010,8 @@ export async function buildApp(options: {
     client: paymentClient,
     authenticate,
     authenticateCreate: async (request) => {
-      const { account, messengerProvider } = await authenticateSession(request);
-      if (messengerProvider || syntheticMaxPayments)
+      const { account, accessProvider } = await authenticateSession(request);
+      if (accessProvider || syntheticMaxPayments)
         throw new DomainError(403, "Пополнение через эту сессию недоступно.");
       return account;
     },
@@ -977,19 +1034,19 @@ export async function buildApp(options: {
   });
   registerPaymentAdmission(app, {
     admission: paymentAdmission,
-    sessionName,
+    sessionTokenHash,
     authenticate,
     topUpAvailable,
   });
   registerNpdReceipts(app, {
     db: options.db,
-    sessionName,
+    sessionTokenHash,
     authenticate,
   });
   registerPaymentRefunds(app, {
     db: options.db,
     config,
-    sessionName,
+    sessionTokenHash,
     client: refundClient,
     authenticate,
     authenticateReconciliation: (request) => authenticate(request, false, true),
@@ -1084,22 +1141,18 @@ export async function buildApp(options: {
     },
     actor: async (request) => {
       const user = await authenticate(request);
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
       return {
         id: user.id,
         email: user.email,
-        sessionTokenHash: tokenHash(token!),
+        sessionTokenHash: sessionTokenHash(request)!,
       };
     },
     hasSession: async (request) => {
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
-      return !!(token && (await repo.session(tokenHash(token))));
+      const hash = sessionTokenHash(request);
+      return !!(hash && (await repo.session(hash)));
     },
-    setSession: (reply, token) => {
-      reply.setCookie(sessionName, token, cookieOptions);
-    },
+    hashSession: hashBrowserSession,
+    setSession: setBrowserSession,
     onSignIn: (provider, request) =>
       funnel(provider, "sign_in_confirmed", request),
   });
@@ -1116,14 +1169,12 @@ export async function buildApp(options: {
             "Войдите через Telegram для тестовой оплаты",
           );
         }
-        const token =
-          bearer(request.headers.authorization) ?? request.cookies[sessionName];
         const { rows } = await options.db.query<{ subject: string }>(
           `select m.subject::text from sessions s
            join messenger_accounts m on m.user_id=s.user_id and m.provider=s.messenger_provider
            where s.token_hash=$1 and s.user_id=$2 and s.messenger_provider='telegram'
              and s.expires_at>statement_timestamp()`,
-          [tokenHash(token!), account.id],
+          [sessionTokenHash(request), account.id],
         );
         const telegramUserId = rows[0]?.subject;
         if (!telegramUserId)
@@ -1152,9 +1203,8 @@ export async function buildApp(options: {
                 : config.EMAIL_SEND_TOTAL_LIMIT,
           }
         : undefined,
-    setSession: (reply, token) => {
-      reply.setCookie(sessionName, token, cookieOptions);
-    },
+    hashSession: hashBrowserSession,
+    setSession: setBrowserSession,
   });
   registerPasswordRecovery(app, {
     db: options.db,
@@ -1183,7 +1233,7 @@ export async function buildApp(options: {
     delivery:
       options.phoneVerificationDelivery ?? configuredPhoneDelivery(config),
     context: async (request) => {
-      const { account, messengerProvider } = await authenticateSession(request);
+      const { account, accessProvider } = await authenticateSession(request);
       const routeProvider = (
         request.params as { provider?: unknown } | undefined
       )?.provider;
@@ -1191,15 +1241,13 @@ export async function buildApp(options: {
         routeProvider === undefined
           ? undefined
           : messengerProviderSchema.parse(routeProvider);
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
       return {
         userId: account.id,
-        sessionTokenHash: tokenHash(token!),
+        sessionTokenHash: sessionTokenHash(request)!,
         // MAX is status-only, including when a MAX-issued session opens
         // the ordinary Web route or switches to the Telegram route.
         phoneVerificationAllowed:
-          provider !== "max" && messengerProvider !== "max",
+          provider !== "max" && accessProvider !== "max",
       };
     },
   });
@@ -1212,9 +1260,7 @@ export async function buildApp(options: {
       options.phoneVerificationDelivery ?? configuredPhoneDelivery(config),
     context: async (request) => {
       const user = await authenticate(request);
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
-      return { userId: user.id, sessionTokenHash: tokenHash(token!) };
+      return { userId: user.id, sessionTokenHash: sessionTokenHash(request)! };
     },
   });
   for (const action of ["register", "login"] as const) {
@@ -1240,11 +1286,11 @@ export async function buildApp(options: {
           const user = await serviceConsents.register(
             input.email,
             await hashPassword(input.password),
-            tokenHash(token),
+            hashBrowserSession(request, token),
             input.consents,
             input.landingAttribution,
           );
-          reply.setCookie(sessionName, token, cookieOptions);
+          setBrowserSession(reply, token);
           return {
             user,
             ...(request.headers["x-citygo-client"] === "native"
@@ -1271,9 +1317,9 @@ export async function buildApp(options: {
         const user = await accounts.createVerifiedSession(
           id,
           expectedHash,
-          tokenHash(token),
+          hashBrowserSession(request, token),
         );
-        reply.setCookie(sessionName, token, cookieOptions);
+        setBrowserSession(reply, token);
         // Native mode is explicit; browser sessions remain HttpOnly.
         return {
           user: {
@@ -1331,9 +1377,9 @@ export async function buildApp(options: {
         user.id,
         current.password_hash,
         await hashPassword(input.password),
-        tokenHash(token),
+        hashBrowserSession(request, token),
       );
-      reply.setCookie(sessionName, token, cookieOptions);
+      setBrowserSession(reply, token);
       return {
         user: {
           ...account,
@@ -1353,9 +1399,7 @@ export async function buildApp(options: {
     config,
     context: async (request) => {
       const actor = await authenticateAdmin(request);
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
-      return { userId: actor.id, sessionTokenHash: tokenHash(token!) };
+      return { userId: actor.id, sessionTokenHash: sessionTokenHash(request)! };
     },
   });
   registerCustomerObservability(app, {
@@ -1363,9 +1407,7 @@ export async function buildApp(options: {
     phoneVerificationSecret: config.PHONE_VERIFICATION_SECRET,
     context: async (request) => {
       const actor = await authenticate(request);
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
-      return { userId: actor.id, sessionTokenHash: tokenHash(token!) };
+      return { userId: actor.id, sessionTokenHash: sessionTokenHash(request)! };
     },
   });
   app.post("/v1/admin/accounts/role", async (request) => {
@@ -1495,30 +1537,24 @@ export async function buildApp(options: {
     db: options.db,
     context: async (request) => {
       const user = await authenticate(request);
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
-      return { userId: user.id, sessionTokenHash: tokenHash(token!) };
+      return { userId: user.id, sessionTokenHash: sessionTokenHash(request)! };
     },
   });
   registerHumanSupportApi(app, {
     db: options.db,
     context: async (request) => {
       const user = await authenticate(request);
-      const token =
-        bearer(request.headers.authorization) ?? request.cookies[sessionName];
-      return { userId: user.id, sessionTokenHash: tokenHash(token!) };
+      return { userId: user.id, sessionTokenHash: sessionTokenHash(request)! };
     },
   });
   app.post("/v1/auth/logout", async (request, reply) => {
-    const token =
-      bearer(request.headers.authorization) ?? request.cookies[sessionName];
-    if (token) await repo.logout(tokenHash(token));
-    reply.clearCookie(sessionName, {
-      path: "/",
-      secure,
-      httpOnly: true,
-      sameSite: "lax",
-    });
+    const hash = sessionTokenHash(request);
+    if (hash) await repo.logout(hash);
+    const maxWeb = isMaxWeb(request);
+    reply.clearCookie(
+      maxWeb ? maxWebSessionName : sessionName,
+      maxWeb ? maxWebCookieOptions : cookieOptions,
+    );
     return { ok: true };
   });
   app.get("/v1/dashboard", async (request) => {
@@ -1637,10 +1673,11 @@ export async function buildApp(options: {
     Object.values(options.modeProviders ?? {}),
   );
   const miniAppChatAvailable = options.syntheticMiniAppChat === true;
-  const sameMiniAppProvider = (
+  const canUseMiniAppChat = (
+    request: SessionRequest,
     session: MessengerProvider | null,
     provider: MessengerProvider,
-  ) => session === null || session === provider;
+  ) => session === provider || (!isMaxWeb(request) && session === null);
   function miniAppChatForbidden(): never {
     throw new DomainError(
       403,
@@ -1653,19 +1690,20 @@ export async function buildApp(options: {
     return {
       available:
         miniAppChatAvailable &&
-        sameMiniAppProvider(messengerProvider, provider),
+        canUseMiniAppChat(request, messengerProvider, provider),
     };
   });
   app.get(`${miniAppMessages}/:requestId`, async (request) => {
     const { provider, id, requestId } = miniAppRequest.parse(request.params);
     const { account, messengerProvider } = await authenticateSession(request);
-    if (!sameMiniAppProvider(messengerProvider, provider))
+    if (!canUseMiniAppChat(request, messengerProvider, provider))
       miniAppChatForbidden();
     return { status: await repo.chatRequestStatus(account.id, id, requestId) };
   });
 
   async function authenticateChat(request: FastifyRequest) {
-    const { account, messengerProvider } = await authenticateSession(request);
+    const { account, accessProvider, messengerProvider } =
+      await authenticateSession(request);
     const provider =
       (request.params as { provider?: unknown }).provider === undefined
         ? null
@@ -1673,10 +1711,10 @@ export async function buildApp(options: {
     if (provider) {
       if (
         !miniAppChatAvailable ||
-        !sameMiniAppProvider(messengerProvider, provider)
+        !canUseMiniAppChat(request, messengerProvider, provider)
       )
         miniAppChatForbidden();
-    } else if (messengerProvider !== null) {
+    } else if (accessProvider !== null) {
       // Existing Web auth retains its own access. Telegram/MAX credentials
       // cannot enable dispatch simply by addressing the regular chat URL.
       miniAppChatForbidden();

@@ -12,7 +12,6 @@ import {
   type PaymentAdmission,
   type PaymentAdmissionBinding,
 } from "@citygo/db";
-import { tokenHash } from "./auth.js";
 import {
   PaymentReconciler,
   type PaymentReconcileScheduler,
@@ -58,18 +57,16 @@ export function registerPaymentAdmission(
   app: FastifyInstance,
   options: {
     admission?: PaymentAdmission;
-    sessionName: string;
+    sessionTokenHash: (request: FastifyRequest) => string | undefined;
     topUpAvailable(): Promise<boolean>;
     authenticate(request: FastifyRequest): Promise<{ id: string }>;
   },
 ) {
   async function context(request: FastifyRequest) {
     const user = await options.authenticate(request);
-    const token = request.headers.authorization?.startsWith("Bearer ")
-      ? request.headers.authorization.slice(7)
-      : request.cookies[options.sessionName];
-    if (!token) throw new DomainError(401, "Войдите в аккаунт");
-    return { userId: user.id, sessionTokenHash: tokenHash(token) };
+    const sessionTokenHash = options.sessionTokenHash(request);
+    if (!sessionTokenHash) throw new DomainError(401, "Войдите в аккаунт");
+    return { userId: user.id, sessionTokenHash };
   }
   function configured() {
     if (!options.admission)

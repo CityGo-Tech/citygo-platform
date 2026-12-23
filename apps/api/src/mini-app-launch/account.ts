@@ -7,7 +7,7 @@ import {
   MessengerAccounts,
   type Database,
 } from "@citygo/db";
-import { newToken, tokenHash, verifyPassword } from "../auth.js";
+import { newToken, verifyPassword } from "../auth.js";
 import {
   createMiniAppLaunchProofVerifier,
   type MiniAppLaunchProvider,
@@ -42,6 +42,7 @@ export function registerMessengerAccounts(
     tokens: Partial<Record<MiniAppLaunchProvider, string>>;
     actor: (request: FastifyRequest) => Promise<Actor>;
     hasSession: (request: FastifyRequest) => Promise<boolean>;
+    hashSession: (request: FastifyRequest, token: string) => string;
     setSession: (reply: FastifyReply, token: string) => void;
     onSignIn?: (
       provider: MiniAppLaunchProvider,
@@ -116,7 +117,7 @@ export function registerMessengerAccounts(
       const session = newToken();
       const user = await links.signIn({
         proof: launch,
-        newSessionTokenHash: tokenHash(session),
+        newSessionTokenHash: options.hashSession(request, session),
       });
       options.setSession(reply, session);
       await options.onSignIn?.(provider, request);
