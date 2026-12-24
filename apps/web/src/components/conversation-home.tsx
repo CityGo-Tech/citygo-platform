@@ -1298,10 +1298,29 @@ export function ConversationHome(props: JourneyProps) {
                     />
                   )}
                   {miniApp && props.miniChat?.available !== true && (
-                    <p className={miniStyles.chatAvailability}>
-                      Отправка в мини-приложении пока недоступна. Здесь можно
-                      подготовить черновик.
-                    </p>
+                    <div className={miniStyles.chatAvailability}>
+                      {miniNavigation?.provider === "max" &&
+                      miniNavigation.onOpenWebChat ? (
+                        <>
+                          <p>
+                            В MAX отправка отключена. Скопируйте вопрос и
+                            войдите на сайт в тот же аккаунт CityGo.
+                          </p>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={miniNavigation.onOpenWebChat}
+                          >
+                            Открыть CityGo в браузере
+                          </Button>
+                        </>
+                      ) : (
+                        <p>
+                          Отправка в мини-приложении пока недоступна. Здесь
+                          можно подготовить черновик.
+                        </p>
+                      )}
+                    </div>
                   )}
                   {!miniApp && (
                     <label htmlFor="conversation-message">

@@ -71,6 +71,7 @@ const canaries = {
   PHONE_SMS_GLOBAL_TOTAL_LIMIT: "20",
   TELEGRAM_MINI_APP_BOT_TOKEN: "synthetic-telegram-mini-app-token",
   MAX_MINI_APP_BOT_TOKEN: "synthetic-max-mini-app-token",
+  MAX_AI_CHAT_MODE: "postpay_actual_v1",
 };
 function fixture(t, files = {}) {
   const directory = mkdtempSync(join(tmpdir(), "citygo-env-test-"));
@@ -231,6 +232,7 @@ test("API gets only known API settings; worker/migrator get no LLM or API settin
     "PHONE_SMS_GLOBAL_TOTAL_LIMIT",
     "TELEGRAM_MINI_APP_BOT_TOKEN",
     "MAX_MINI_APP_BOT_TOKEN",
+    "MAX_AI_CHAT_MODE",
   ])
     assert.equal(api[key], canaries[key]);
   assert.equal(api.TEST_DATABASE_URL, undefined);

@@ -160,6 +160,7 @@ export default function CityGoHome({
   openMaxPayment,
   miniAppOpenInvoice,
   openBrowserSignIn,
+  openMaxChatFallback,
   registerMiniAppBack,
   rememberHousingOwner,
 }: {
@@ -167,6 +168,7 @@ export default function CityGoHome({
   openMaxPayment?: (url: string) => void;
   miniAppOpenInvoice?: OpenMiniAppInvoice;
   openBrowserSignIn?: () => void;
+  openMaxChatFallback?: () => void;
   registerMiniAppBack?: (handler: (() => boolean) | null) => void;
   rememberHousingOwner?: (ownerId: string | null) => void;
 }) {
@@ -2567,6 +2569,12 @@ export default function CityGoHome({
                   miniApp
                     ? {
                         provider: miniApp.provider,
+                        onOpenWebChat:
+                          miniChatCapability?.ownerId === miniChatOwner &&
+                          miniChatCapability?.version === formVersion &&
+                          miniChatCapability.available === false
+                            ? openMaxChatFallback
+                            : undefined,
                         registerBack: registerWorkspaceBack,
                         onMessenger: () => {
                           requestWorkspaceTab("Профиль");

@@ -298,6 +298,9 @@ export function MiniAppEntry({ host }: { host: MiniAppHost }) {
                 host.provider === "max" ? bridge?.openExternal : undefined
               }
               miniAppOpenInvoice={bridge?.openInvoice}
+              openMaxChatFallback={
+                host.provider === "max" ? () => openOutsideMax() : undefined
+              }
               openBrowserSignIn={
                 isMaxWebFrame()
                   ? () => openOutsideMax(accountAccess.task)
