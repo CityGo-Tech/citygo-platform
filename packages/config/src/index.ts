@@ -72,6 +72,7 @@ export const serverConfigSchema = z.object({
   WEB_ORIGIN: z.url().default("http://localhost:3000"),
   TELEGRAM_MINI_APP_BOT_TOKEN: optionalMiniAppBotToken,
   MAX_MINI_APP_BOT_TOKEN: optionalMiniAppBotToken,
+  MAX_AI_CHAT_MODE: z.enum(["disabled", "postpay_actual_v1"]).optional(),
   DATABASE_URL: z.string().min(1).default("pglite://.local/database"),
   LLM_PROVIDER: z.preprocess(
     (value) => (typeof value === "string" ? value.trim() || undefined : value),

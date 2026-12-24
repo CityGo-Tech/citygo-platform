@@ -162,9 +162,13 @@ const postpayNativeSearchFixed = {
 };
 // v18 adds only the MAX launch credential to the separately approved mount.
 const maxMiniAppProfile = "postpay-native-search-max-v1";
+// Only this API profile opts into postpaid MAX requests. The v18 mount
+// and its credentials stay identical, including on rollback to v1.
+const maxChatProfile = "postpay-native-search-max-chat-v1";
 const maxMiniAppTokenKey = "MAX_MINI_APP_BOT_TOKEN";
 const routerAiProfiles = {
   [maxMiniAppProfile]: postpayNativeSearchFixed,
+  [maxChatProfile]: postpayNativeSearchFixed,
   "postpay-native-search-v1": postpayNativeSearchFixed,
   "postpay-memory-v1": postpayMemoryFixed,
   "postpay-context64-v1": postpayContext64Fixed,
@@ -267,7 +271,8 @@ function validateRouterAi(value, fixed, withMaxToken) {
         [...value[key]].some((char) => char.charCodeAt(0) < 32),
     ) ||
     Object.entries(fixed).some(([key, setting]) => value[key] !== setting) ||
-    (withMaxToken && !/^[\x21-\x7e]{16,512}$/.test(value[maxMiniAppTokenKey])) ||
+    (withMaxToken &&
+      !/^[\x21-\x7e]{16,512}$/.test(value[maxMiniAppTokenKey])) ||
     Object.entries(routerAiLimits).some(
       ([key, maximum]) =>
         !/^(0|[1-9][0-9]{0,6})$/.test(value[key]) ||
@@ -341,7 +346,10 @@ export function containerSpec(
   const { scope, args } = modes[mode];
   let secrets = {};
   const profile = inherited.CITYGO_AI_PROFILE;
-  const withMaxToken = profile === maxMiniAppProfile;
+  const withMaxToken =
+    profile === maxMiniAppProfile || profile === maxChatProfile;
+  if (inherited.MAX_AI_CHAT_MODE !== undefined)
+    throw new Error("MAX chat requires the dedicated API profile");
   if (
     inherited.CITYGO_MOUNTED_CONFIG !== undefined &&
     Object.keys(inherited).some((key) =>
@@ -435,6 +443,7 @@ export function containerSpec(
   } else if (!/^postgres(?:ql)?:\/\//.test(env.DATABASE_URL ?? "")) {
     throw new Error("Container runtime requires an injected PostgreSQL URL");
   }
+  if (profile === maxChatProfile) env.MAX_AI_CHAT_MODE = "postpay_actual_v1";
   return { env, args };
 }
 

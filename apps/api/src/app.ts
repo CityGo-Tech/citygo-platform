@@ -1672,7 +1672,27 @@ export async function buildApp(options: {
   const syntheticMiniAppAdapters = new Set(
     Object.values(options.modeProviders ?? {}),
   );
-  const miniAppChatAvailable = options.syntheticMiniAppChat === true;
+  const maxChatEnabled =
+    config.MAX_AI_CHAT_MODE === "postpay_actual_v1" &&
+    maxWebSessionAvailable &&
+    postpayMode &&
+    config.AI_CREDIT_MODE === "routerai_citygo_10x" &&
+    !!modes;
+  const miniAppChatAvailable = (
+    request: SessionRequest,
+    session: MessengerProvider | null,
+    provider: MessengerProvider,
+  ) => {
+    if (options.syntheticMiniAppChat)
+      return canUseMiniAppChat(request, session, provider);
+    // Password sign-in inside MAX uses a separate, partitioned session.
+    // The context header alone cannot select a first-party Web credential.
+    return (
+      maxChatEnabled &&
+      provider === "max" &&
+      (session === "max" || (session === null && isMaxWeb(request)))
+    );
+  };
   const canUseMiniAppChat = (
     request: SessionRequest,
     session: MessengerProvider | null,
@@ -1688,15 +1708,16 @@ export async function buildApp(options: {
     const { provider } = miniAppScope.parse(request.params);
     const { messengerProvider } = await authenticateSession(request);
     return {
-      available:
-        miniAppChatAvailable &&
-        canUseMiniAppChat(request, messengerProvider, provider),
+      available: miniAppChatAvailable(request, messengerProvider, provider),
     };
   });
   app.get(`${miniAppMessages}/:requestId`, async (request) => {
     const { provider, id, requestId } = miniAppRequest.parse(request.params);
     const { account, messengerProvider } = await authenticateSession(request);
-    if (!canUseMiniAppChat(request, messengerProvider, provider))
+    if (
+      !canUseMiniAppChat(request, messengerProvider, provider) &&
+      !miniAppChatAvailable(request, messengerProvider, provider)
+    )
       miniAppChatForbidden();
     return { status: await repo.chatRequestStatus(account.id, id, requestId) };
   });
@@ -1709,10 +1730,7 @@ export async function buildApp(options: {
         ? null
         : miniAppScope.parse(request.params).provider;
     if (provider) {
-      if (
-        !miniAppChatAvailable ||
-        !canUseMiniAppChat(request, messengerProvider, provider)
-      )
+      if (!miniAppChatAvailable(request, messengerProvider, provider))
         miniAppChatForbidden();
     } else if (accessProvider !== null) {
       // Existing Web auth retains its own access. Telegram/MAX credentials
@@ -1783,7 +1801,11 @@ export async function buildApp(options: {
           "AI пока недоступен. Администратору нужно проверить выбранного провайдера и настройки сервера.",
           "AI_UNAVAILABLE",
         );
-      if (mini && !syntheticMiniAppAdapters.has(provider))
+      if (
+        mini &&
+        options.syntheticMiniAppChat &&
+        !syntheticMiniAppAdapters.has(provider)
+      )
         miniAppChatForbidden();
       if (input.policyId !== aiPolicy.id)
         throw new DomainError(

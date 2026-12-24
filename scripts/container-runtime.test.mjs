@@ -1838,6 +1838,18 @@ test("v18 mounts only a valid MAX bot token without widening v17", (t) => {
   const mounted = { ...baseline, [key]: token };
   const env = spec(mounted).env;
   assert.equal(env[key], token);
+  assert.equal(env.MAX_AI_CHAT_MODE, undefined);
+  const chatProfile = "postpay-native-search-max-chat-v1";
+  assert.deepEqual(spec(mounted, chatProfile).env, {
+    ...env,
+    MAX_AI_CHAT_MODE: "postpay_actual_v1",
+  });
+  assert.throws(() => spec(baseline, chatProfile), /Invalid mounted/);
+  assert.throws(
+    () =>
+      spec(mounted, marker, "api", { MAX_AI_CHAT_MODE: "postpay_actual_v1" }),
+    /dedicated API profile/,
+  );
   assert.equal(env[telegramKey], undefined);
   for (const [name, value] of Object.entries(baseline))
     assert.equal(env[name], value);

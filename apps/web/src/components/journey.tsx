@@ -48,6 +48,7 @@ export type JourneyProps = {
   miniAppNavigation?: {
     provider: MessengerProvider;
     registerBack: (handler: (() => boolean) | null) => void;
+    onOpenWebChat?: () => void;
     onMessenger: () => void;
     onLogout: (trigger: HTMLButtonElement) => void;
     onReceipts?: () => void;

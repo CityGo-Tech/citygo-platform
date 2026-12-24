@@ -34,7 +34,7 @@ import type {
 import { buildApp } from "./app.js";
 import { createAssistantModes, type ModeProviders } from "./ai-modes.js";
 import { syntheticConsentsFor } from "./test-service-consents.js";
-import { hashPassword, tokenHash } from "./auth.js";
+import { hashPassword, maxWebSessionHash, tokenHash } from "./auth.js";
 
 async function fixture(
   t: TestContext,
@@ -46,6 +46,8 @@ async function fixture(
     postgres?: boolean;
     initialKopeks?: number;
     memory?: boolean;
+    maxChat?: boolean;
+    maxSignInOnly?: boolean;
     syntheticMiniAppChat?: boolean;
   } = {},
 ) {
@@ -346,6 +348,13 @@ async function fixture(
   }
   const config = readConfig({
     NODE_ENV: "test",
+    ...(options.maxChat || options.maxSignInOnly
+      ? {
+          WEB_ORIGIN: "https://citygo.example.test",
+          MAX_MINI_APP_BOT_TOKEN: "synthetic-max-bot-token",
+          ...(options.maxChat ? { MAX_AI_CHAT_MODE: "postpay_actual_v1" } : {}),
+        }
+      : {}),
     DATABASE_URL: "pglite://:memory:",
     LLM_PROVIDER: "routerai",
     AI_ASSISTANT_MODES: "enabled",
@@ -452,7 +461,7 @@ async function fixture(
     app!.inject({
       method,
       url,
-      headers: { origin: "http://localhost:3000", cookie: "citygo=" + token },
+      headers: { origin: config.WEB_ORIGIN, cookie: "citygo=" + token },
       ...(payload ? { payload } : {}),
     });
   let token = legacyToken;
@@ -1737,7 +1746,133 @@ test("postpay all three modes debit only completed answers without reserving cus
   );
 });
 
-test("mini app chat denies dispatch outside its explicit synthetic harness", async (t) => {
+test(
+  "MAX postpay requires its own authenticated context and bills each reply once",
+  { timeout: 45000 },
+  async (t) => {
+    const f = await fixture(t, {
+      minimum: "fixed",
+      postpay: true,
+      maxChat: true,
+    });
+    const token = randomUUID();
+    await f.db.query(
+      "insert into sessions(token_hash,user_id,expires_at) values($1,$2,now()+interval '1 day')",
+      [maxWebSessionHash(token), f.board.user.id],
+    );
+    const path = "/v1/mini-apps/max/threads/" + f.threadId + "/messages";
+    const frame = (url: string, payload?: object, credential: string = token) =>
+      f.app.inject({
+        method: payload ? "POST" : "GET",
+        url,
+        headers: {
+          origin: f.config.WEB_ORIGIN,
+          cookie: "__Host-citygo-max=" + credential,
+          "x-citygo-session-context": "max-web",
+        },
+        ...(payload ? { payload } : {}),
+      });
+    const capability = "/v1/mini-apps/max/chat";
+    assert.deepEqual((await frame(capability)).json(), { available: true });
+    assert.equal((await frame(capability, undefined, f.token)).statusCode, 401);
+    assert.deepEqual((await f.call("GET", capability, f.token)).json(), {
+      available: false,
+    });
+    assert.equal((await frame("/v1/mini-apps/telegram/chat")).statusCode, 403);
+    const linked = randomUUID();
+    await f.db.query(
+      "insert into messenger_accounts(provider,subject,user_id) values('max',12345,$1)",
+      [f.board.user.id],
+    );
+    await f.db.query(
+      "insert into sessions(token_hash,user_id,expires_at,messenger_provider) values($1,$2,now()+interval '1 day','max')",
+      [tokenHash(linked), f.board.user.id],
+    );
+    assert.deepEqual((await f.call("GET", capability, linked)).json(), {
+      available: true,
+    });
+    assert.deepEqual(
+      (await f.call("GET", "/v1/mini-apps/telegram/chat", linked)).json(),
+      { available: false },
+    );
+    f.releaseMinimum();
+    for (const aiMode of ["minimum", "balanced", "maximum"] as const) {
+      const requestId = randomUUID();
+      const payload = {
+        text: "Тестовый вопрос " + aiMode,
+        requestId,
+        aiMode,
+        aiModeCatalogId: f.modes.catalogId,
+        policyId: f.modes.policy.id,
+      };
+      assert.equal(
+        (await f.call("POST", path, f.token, payload)).statusCode,
+        403,
+      );
+      assert.equal(
+        (await frame("/v1/threads/" + f.threadId + "/messages", payload))
+          .statusCode,
+        403,
+      );
+      const answer = await frame(path, payload);
+      assert.equal(answer.statusCode, 200, answer.body);
+      assert.match(answer.body, /"type":"done"/);
+      assert.deepEqual((await frame(path + "/" + requestId)).json(), {
+        status: "complete",
+      });
+      assert.equal((await frame(path, payload)).statusCode, 409);
+    }
+    assert.deepEqual(
+      f.calls.map((c) => [c.mode, c.held]),
+      [
+        ["minimum", "0"],
+        ["balanced", "0"],
+        ["maximum", "0"],
+      ],
+    );
+    assert.equal((await f.balance()).spentMicros, 6_000_000);
+    assert.equal((await f.balance()).heldMicros, 0);
+    await f.db.query("delete from sessions where token_hash=$1", [
+      maxWebSessionHash(token),
+    ]);
+    assert.equal((await frame(capability)).statusCode, 401);
+  },
+);
+test("MAX bot configuration alone does not grant paid chat", async (t) => {
+  const f = await fixture(t, {
+    minimum: "fixed",
+    postpay: true,
+    maxSignInOnly: true,
+  });
+  const linked = randomUUID();
+  await f.db.query(
+    "insert into messenger_accounts(provider,subject,user_id) values('max',12345,$1)",
+    [f.board.user.id],
+  );
+  await f.db.query(
+    "insert into sessions(token_hash,user_id,expires_at,messenger_provider) values($1,$2,now()+interval '1 day','max')",
+    [tokenHash(linked), f.board.user.id],
+  );
+  assert.deepEqual(
+    (await f.call("GET", "/v1/mini-apps/max/chat", linked)).json(),
+    { available: false },
+  );
+  assert.equal(
+    (
+      await f.call(
+        "POST",
+        "/v1/mini-apps/max/threads/" + f.threadId + "/messages",
+        linked,
+        {},
+      )
+    ).statusCode,
+    403,
+  );
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.balance()).spentMicros, 0);
+});
+
+test("mini app chat denies dispatch by default", async (t) => {
   const f = await fixture(t, { minimum: "fixed", postpay: true });
   await assert.rejects(
     buildApp({
