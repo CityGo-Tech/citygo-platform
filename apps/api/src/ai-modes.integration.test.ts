@@ -483,7 +483,10 @@ async function fixture(
     false,
     "fixed5_overdraft",
   );
-  if (!freeMinimum)
+  if (options.maxChat) {
+    // Same welcome credit as Web, without a payment or a second wallet.
+    await ledger.grantWelcome(board.user.id, board.user.id);
+  } else if (!freeMinimum)
     await ledger.topUpConfirmed(board.user.id, randomUUID(), {
       providerPaymentId: "synthetic-mode-payment-" + randomUUID(),
       merchantId: "synthetic-shop",
@@ -1795,6 +1798,7 @@ test(
       (await f.call("GET", "/v1/mini-apps/telegram/chat", linked)).json(),
       { available: false },
     );
+    assert.equal((await f.balance()).availableMicros, 500_000_000);
     f.releaseMinimum();
     for (const aiMode of ["minimum", "balanced", "maximum"] as const) {
       const requestId = randomUUID();
@@ -1832,6 +1836,24 @@ test(
     );
     assert.equal((await f.balance()).spentMicros, 6_000_000);
     assert.equal((await f.balance()).heldMicros, 0);
+    assert.equal((await f.balance()).availableMicros, 494_000_000);
+    assert.equal(
+      (await frame("/v1/ai/credit")).json().availableMicros,
+      494_000_000,
+    );
+    assert.equal(
+      (await f.db.query("select 1 from ai_credit_entries where kind='bonus'"))
+        .rows.length,
+      1,
+    );
+    assert.equal(
+      (
+        await f.db.query(
+          "select 1 from ai_credit_entries where kind in ('topup','hold')",
+        )
+      ).rows.length,
+      0,
+    );
     await f.db.query("delete from sessions where token_hash=$1", [
       maxWebSessionHash(token),
     ]);
