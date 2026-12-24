@@ -3,11 +3,24 @@
 # Requires already-issued TLS certificate; bootstrap ACME is a separate step.
 limit_conn_zone $binary_remote_addr zone=citygo_per_ip:10m;
 log_format citygo_minimal '$status $request_time';
-# Only the empty advertising document may be framed by this same origin.
-# All product/admin/error pages retain DENY, including maintenance responses.
-map "$uri:$status" $citygo_frame_options {
+# Only allow successful responses for the exact MAX document URL in MAX Web.
+# Match the raw request URI with a case-sensitive query boundary.
+map "$request_method:$status:$request_uri" $citygo_max_web_frame {
+    default 0;
+    "~^(?:GET|HEAD):200:/mini/max(?:[?]|$)" 1;
+}
+map "$citygo_max_web_frame:$uri:$status" $citygo_frame_options {
     default DENY;
-    /paid-pixels/frame.html:200 SAMEORIGIN;
+    ~^1: "";
+    0:/paid-pixels/frame.html:200 SAMEORIGIN;
+}
+map $citygo_max_web_frame $citygo_max_frame_ancestors {
+    default "";
+    1 "frame-ancestors https://web.max.ru";
+}
+map $citygo_max_web_frame $citygo_max_frame_cache_control {
+    default "";
+    1 no-store;
 }
 map $uri $citygo_referrer_policy {
     default strict-origin-when-cross-origin;
@@ -66,6 +79,8 @@ server {
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy $citygo_referrer_policy always;
     add_header X-Frame-Options $citygo_frame_options always;
+    add_header Content-Security-Policy $citygo_max_frame_ancestors always;
+    add_header Cache-Control $citygo_max_frame_cache_control always;
     location / {
         # Fail closed until an operator explicitly admits traffic on the HOST.
         # No reload: each NEW request checks the marker, including keep-alive.
@@ -84,9 +99,10 @@ server {
         proxy_buffering off;
         proxy_request_buffering on;
         proxy_cache off;
-        # Emit one ingress policy instead of conflicting upstream DENY headers.
+        # Emit the public security headers once, at the ingress.
         proxy_hide_header X-Frame-Options;
         proxy_hide_header Referrer-Policy;
+        proxy_hide_header X-Content-Type-Options;
         # Preserve the application's own 503 body/contract when ingress is open.
         proxy_intercept_errors off;
         proxy_connect_timeout 5s;

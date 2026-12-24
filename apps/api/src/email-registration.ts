@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   registrationWithConsentsSchema,
   emailRegistrationConfirmSchema,
@@ -34,6 +34,7 @@ export function registerEmailRegistration(
     delivery?: RegistrationEmailDelivery;
     sendLimits?: EmailSendLimits;
     policyResolver?: ServiceAiPolicyResolver;
+    hashSession: (request: FastifyRequest, token: string) => string;
     setSession: (reply: FastifyReply, token: string) => void;
   },
 ) {
@@ -165,7 +166,7 @@ export function registerEmailRegistration(
       id: input.challengeId,
       proofHash: tokenHash(input.proof),
       codeHash: digest("registration-otp", input.challengeId, input.code),
-      sessionHash: tokenHash(token),
+      sessionHash: options.hashSession(request, token),
     });
     options.setSession(reply, token);
     return {

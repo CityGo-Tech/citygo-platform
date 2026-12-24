@@ -7,7 +7,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { ApiError, createClient } from "@citygo/api-client";
+import { ApiError } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type {
   CreatePersonalPlanItem,
   PersonalPlanItem,
@@ -128,7 +129,7 @@ export function PlanStepComposer({
   useEffect(() => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
-    const api = createClient("/api", { signal: () => signal });
+    const api = createWebClient({ signal: () => signal });
     let pending = false;
     // Once submitted, retries retain both the operation ID and exact payload.
     // In particular, a delayed/invalid receipt must not enable a second create.
@@ -370,7 +371,7 @@ export function PersonalPlanPanel({
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
     const api = (requestSignal: AbortSignal) =>
-      createClient("/api", { signal: () => requestSignal });
+      createWebClient({ signal: () => requestSignal });
     const current = createPersonalPlanResource({
       userId,
       sessionSignal: signal,

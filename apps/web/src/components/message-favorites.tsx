@@ -1,7 +1,7 @@
 "use client";
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type {
   AgentKey,
   FavoriteMessage,
@@ -100,7 +100,7 @@ export function MessageFavoritesPanel({
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
     const api = (requestSignal: AbortSignal) =>
-      createClient("/api", {
+      createWebClient({
         signal: () => AbortSignal.any([signal, requestSignal]),
       });
     const value = createFavoriteMessagesResource({

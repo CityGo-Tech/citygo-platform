@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { Button, Card, Field } from "@citygo/ui-web";
 import {
   createPasswordRecoveryLifetime,
@@ -51,7 +51,7 @@ export function PasswordRecovery({
   useEffect(() => {
     const ticket = scope.begin();
     if (ticket) {
-      void createClient("/api", { signal: () => ticket.signal })
+      void createWebClient({ signal: () => ticket.signal })
         .passwordRecoveryPolicy()
         .then((value) => {
           if (ticket.active()) setPolicy(value.passwordRecovery);
@@ -123,7 +123,7 @@ export function PasswordRecovery({
     setCode("");
     setPassword("");
     setRepeated("");
-    const api = createClient("/api", { signal: () => ticket.signal });
+    const api = createWebClient({ signal: () => ticket.signal });
     try {
       if (kind === "confirm" && current) {
         await api.confirmPasswordRecovery(

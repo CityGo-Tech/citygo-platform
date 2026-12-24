@@ -24,6 +24,7 @@ const config = readConfig({
   NODE_ENV: "test",
   WEB_ORIGIN: "https://max-payments.example.test",
   TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
+  MAX_MINI_APP_BOT_TOKEN: "2222222222:QqPpOoNnMmLlKkJjIiHhGgFfEeDdCcBbAaZ",
   LLM_PROVIDER: "disabled",
   AI_CREDIT_MODE: "routerai_citygo_10x",
   YOOKASSA_MODE: "test",
@@ -249,5 +250,29 @@ for (const [index, name] of [
     }
   }
 }
+const iframeEmail = "max-web-iframe@example.test";
+const iframeOwner = await registerSyntheticConsentingUser(
+  db,
+  iframeEmail,
+  await hashPassword("synthetic-max-iframe-password"),
+  app,
+);
+const confirmationId = randomUUID();
+const proofDigest = tokenHash("synthetic-max-iframe-email-proof");
+await db.query(
+  `insert into account_email_confirmation_challenges(
+    id,user_id,email,credential_digest,session_token_hash,proof_hash,code_hash,recipient_key,
+    delivery,expires_at,consumed_at)
+    values($1,$2,$3,$4,$4,$4,$4,$4,'sent',clock_timestamp()+interval '10 minutes',clock_timestamp())`,
+  [confirmationId, iframeOwner, iframeEmail, proofDigest],
+);
+await db.query(
+  "insert into account_email_verifications(user_id,confirmation_id,email) values($1,$2,$3)",
+  [iframeOwner, confirmationId, iframeEmail],
+);
+await db.query(
+  "insert into messenger_accounts(provider,subject,user_id) values('max',$1,$2)",
+  [1_555_001, iframeOwner],
+);
 installShutdown(app, drain);
 await app.listen({ host: "127.0.0.1", port: 4000 });

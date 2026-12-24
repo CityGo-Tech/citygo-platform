@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { Button } from "@citygo/ui-web";
 import {
   createPlanExportAction,
@@ -41,7 +41,7 @@ export function PlanExportAction({
       userId,
       signal: sessionSignal,
       read: (signal) =>
-        createClient("/api", { signal: () => signal }).exportPersonalPlan(),
+        createWebClient({ signal: () => signal }).exportPersonalPlan(),
       publish: (value) =>
         setState({ owner: userId, signal: sessionSignal, value }),
       onAccessDenied: () => {

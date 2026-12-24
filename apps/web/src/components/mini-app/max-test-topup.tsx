@@ -1,6 +1,6 @@
 "use client";
 
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "../web-api-client";
 import {
   createTopupSchema,
   maxTopupOrderSchema,
@@ -73,7 +73,7 @@ function maxTopupResource({
   onBalanceChanged,
 }: {
   orders: MaxTopupOrder[];
-  client: ReturnType<typeof createClient>;
+  client: ReturnType<typeof createWebClient>;
   signal: AbortSignal;
   onChange: (view: View) => void;
   openPayment: (url: string) => void;
@@ -225,7 +225,7 @@ export function MaxTestTopupPanel({
     const current = maxTopupResource({
       orders: initialOrders,
       signal,
-      client: createClient("/api", {
+      client: createWebClient({
         signal: () => signal,
         onUnauthorized: () => {
           if (!signal.aborted) callbacks.current.onAccessDenied();

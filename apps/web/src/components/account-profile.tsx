@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { createClient } from "@citygo/api-client";
+import { createWebClient, isMaxWebFrame } from "./web-api-client";
 import {
   formatSignedMoneyMicros,
   type AiAccess,
@@ -77,7 +77,7 @@ export function AccountProfile({
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
     const current = createAccountProfileResource({
       userId,
-      client: createClient("/api", { signal: () => signal }),
+      client: createWebClient({ signal: () => signal }),
       sessionSignal: signal,
       publish: (state) => {
         if (!state.challenge || state.busy || state.phase === "closed")
@@ -404,10 +404,18 @@ export function AccountProfile({
         <Button variant="secondary" disabled={disabled} onClick={onPassword}>
           Изменить пароль
         </Button>
-        <Link href="/legal">
-          {miniApp ? "Правовые документы" : "Правила и данные"}
-        </Link>
-        {admin && <Link href="/admin">Открыть админку сервиса</Link>}
+        {isMaxWebFrame() ? (
+          <a href="/legal" target="_blank" rel="noopener noreferrer">
+            Правовые документы
+          </a>
+        ) : (
+          <>
+            <Link href="/legal">
+              {miniApp ? "Правовые документы" : "Правила и данные"}
+            </Link>
+            {admin && <Link href="/admin">Открыть админку сервиса</Link>}
+          </>
+        )}
         {miniApp && (
           <Button
             variant="ghost"

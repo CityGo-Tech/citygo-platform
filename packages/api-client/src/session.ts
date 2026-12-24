@@ -118,24 +118,31 @@ export function createSessionLogout(storage: { clear(): Promise<void> }) {
   };
 }
 
-const browserSessionEvent = "citygo-session-changed";
-export function notifyBrowserSessionChange() {
-  window.dispatchEvent(new Event(browserSessionEvent));
+function browserSessionEvent(scope?: "max-web") {
+  return scope ? `citygo-session-changed:${scope}` : "citygo-session-changed";
+}
+export function notifyBrowserSessionChange(scope?: "max-web") {
+  const eventKey = browserSessionEvent(scope);
+  window.dispatchEvent(new Event(eventKey));
   // Only an invalidation nonce, never a token, identity or profile.
   try {
-    window.localStorage.setItem(browserSessionEvent, crypto.randomUUID());
+    window.localStorage.setItem(eventKey, crypto.randomUUID());
   } catch {
     /* Storage may be disabled; same-page invalidation still works. */
   }
 }
-export function subscribeBrowserSessionChange(onChange: () => void) {
+export function subscribeBrowserSessionChange(
+  onChange: () => void,
+  scope?: "max-web",
+) {
+  const eventKey = browserSessionEvent(scope);
   const storage = (event: StorageEvent) => {
-    if (event.key === browserSessionEvent) onChange();
+    if (event.key === eventKey) onChange();
   };
-  window.addEventListener(browserSessionEvent, onChange);
+  window.addEventListener(eventKey, onChange);
   window.addEventListener("storage", storage);
   return () => {
-    window.removeEventListener(browserSessionEvent, onChange);
+    window.removeEventListener(eventKey, onChange);
     window.removeEventListener("storage", storage);
   };
 }

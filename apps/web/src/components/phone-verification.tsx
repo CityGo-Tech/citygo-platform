@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type { MessengerProvider } from "@citygo/contracts";
 import { Button, Card, Field } from "@citygo/ui-web";
 import {
@@ -60,7 +60,7 @@ export function PhoneVerificationPanel({
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
     const current = createPhoneVerificationResource({
-      client: createClient("/api", { signal: () => signal }),
+      client: createWebClient({ signal: () => signal }),
       userId,
       miniAppProvider,
       sessionSignal: signal,

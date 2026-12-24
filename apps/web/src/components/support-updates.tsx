@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import { Button } from "@citygo/ui-web";
 import {
   createSupportUpdatesResource,
@@ -38,7 +38,7 @@ export function SupportUpdatesNotice({
     const current = createSupportUpdatesResource({
       userId,
       signal,
-      client: createClient("/api", { signal: () => signal }),
+      client: createWebClient({ signal: () => signal }),
       publish: (value) =>
         setSnapshot({ owner: userId, signal: sessionSignal, value }),
       onAccessDenied: () => callbacks.current.onAccessDenied(),

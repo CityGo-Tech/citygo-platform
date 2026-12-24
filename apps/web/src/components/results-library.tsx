@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type {
   FavoriteMessage,
   FavoriteMessageFilters,
@@ -242,7 +242,7 @@ export function ResultsLibrary({
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
     const api = (requestSignal: AbortSignal) =>
-      createClient("/api", { signal: () => requestSignal });
+      createWebClient({ signal: () => requestSignal });
     const value = createResultsResource({
       userId,
       sessionSignal: signal,

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type { Dashboard, Message } from "@citygo/contracts";
 import {
   createConversationHistoryResource,
@@ -50,7 +50,7 @@ export function useConversationHistory({
       initialNextCursor: board.thread.messagesNextCursor,
       sessionSignal: signal,
       load: (before, requestSignal) =>
-        createClient("/api", {
+        createWebClient({
           signal: () => requestSignal,
         }).conversationMessages(threadId, before),
       publish,

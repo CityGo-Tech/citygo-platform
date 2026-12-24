@@ -22,6 +22,7 @@ import styles from "./mini-app-entry.module.css";
 import type { MiniAppAccountAccess } from "./account-access";
 import { trackMiniAppKeyboard } from "./viewport";
 import { browserAnalyticsOptedOut } from "../use-product-analytics";
+import { isMaxWebFrame } from "../web-api-client";
 
 type Screen = "welcome" | "housing" | "plan" | "relocation";
 type Launch = "checking" | MiniAppLaunch;
@@ -182,10 +183,20 @@ export function MiniAppEntry({ host }: { host: MiniAppHost }) {
     }
   };
 
+  const openOutsideMax = (task?: LandingTask) => {
+    const url = new URL(cityGoEntryPath(task), window.location.origin).href;
+    try {
+      if (bridge) bridge.openExternal(url);
+      else window.open(url, "_blank", "noopener,noreferrer");
+    } catch {
+      setNotice("Не удалось открыть CityGo. Попробуйте ещё раз.");
+    }
+  };
+
   const openCityGo = (task?: LandingTask) => {
-    const path = cityGoEntryPath(task);
     if (launch === "browser") {
-      window.location.assign(path);
+      if (isMaxWebFrame()) openOutsideMax(task);
+      else window.location.assign(cityGoEntryPath(task));
       return;
     }
     if (!bridge) {
@@ -212,11 +223,7 @@ export function MiniAppEntry({ host }: { host: MiniAppHost }) {
       return;
     }
     // Older clients can still open the ordinary sign-in without messenger data.
-    try {
-      bridge.openExternal(new URL(path, window.location.origin).href);
-    } catch {
-      setNotice("Не удалось открыть CityGo. Попробуйте ещё раз.");
-    }
+    openOutsideMax(task);
   };
 
   const closeMiniApp = () => {
@@ -291,6 +298,11 @@ export function MiniAppEntry({ host }: { host: MiniAppHost }) {
                 host.provider === "max" ? bridge?.openExternal : undefined
               }
               miniAppOpenInvoice={bridge?.openInvoice}
+              openBrowserSignIn={
+                isMaxWebFrame()
+                  ? () => openOutsideMax(accountAccess.task)
+                  : undefined
+              }
               registerMiniAppBack={registerMiniAppBack}
               rememberHousingOwner={rememberHousingOwner}
             />
@@ -471,9 +483,28 @@ export function MiniAppEntry({ host }: { host: MiniAppHost }) {
             </>
           )}
           {launchNotice && (
-            <p className={styles.notice} role="status">
-              {launchNotice}
-            </p>
+            <>
+              <p className={styles.notice} role="status">
+                {launchNotice}
+              </p>
+              {isMaxWebFrame() && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() =>
+                    openOutsideMax(
+                      screen === "relocation"
+                        ? "coordinator"
+                        : screen === "welcome"
+                          ? undefined
+                          : "housing",
+                    )
+                  }
+                >
+                  Открыть CityGo в браузере
+                </Button>
+              )}
+            </>
           )}
         </main>
       )}

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type {
   RegistrationPolicyResponse,
   ServiceConsentChoice,
@@ -53,7 +53,7 @@ export function EmailRegistration({
     setPolicyError("");
     setPersonalData(false);
     setMarketing(false);
-    void createClient("/api", { signal: () => sessionSignal })
+    void createWebClient({ signal: () => sessionSignal })
       .registrationPolicy()
       .then((value) => {
         if (active && !sessionSignal.aborted) setPolicy(value);

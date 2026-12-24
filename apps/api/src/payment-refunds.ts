@@ -14,7 +14,6 @@ import {
   submitPaymentRefundSchema,
 } from "@citygo/contracts";
 import { DomainError, PaymentRefunds, type Database } from "@citygo/db";
-import { tokenHash } from "./auth.js";
 import { preparePayments } from "./payments.js";
 import {
   YooKassaRefundClient,
@@ -89,7 +88,7 @@ export function registerPaymentRefunds(
   options: {
     db: Database;
     config: ReturnType<typeof readConfig>;
-    sessionName: string;
+    sessionTokenHash: (request: FastifyRequest) => string | undefined;
     client?: RefundClient;
     authenticate: (request: FastifyRequest) => Promise<{ id: string }>;
     authenticateReconciliation?: (
@@ -113,11 +112,9 @@ export function registerPaymentRefunds(
         ? options.authenticateReconciliation
         : options.authenticate
     )(request);
-    const token = request.headers.authorization?.startsWith("Bearer ")
-      ? request.headers.authorization.slice(7)
-      : request.cookies[options.sessionName];
-    if (!token) throw new DomainError(401, "Войдите в аккаунт");
-    return { userId: user.id, sessionTokenHash: tokenHash(token) };
+    const sessionTokenHash = options.sessionTokenHash(request);
+    if (!sessionTokenHash) throw new DomainError(401, "Войдите в аккаунт");
+    return { userId: user.id, sessionTokenHash };
   }
   app.get("/v1/admin/payments/refunds", async (request) => {
     const actor = await context(request);

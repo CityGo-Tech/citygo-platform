@@ -14,6 +14,7 @@ export function assertMaintenanceResponse(
   assert.match(headers["x-request-id"], /^[a-f0-9]{32}$/);
   assert.equal(headers["x-content-type-options"], "nosniff");
   assert.equal(headers["x-frame-options"], "DENY");
+  assert.equal(headers["content-security-policy"], undefined);
   if (head) return assert.equal(body, "");
   const parsed = JSON.parse(body);
   assert.equal(parsed.code, "SERVICE_UNAVAILABLE");
@@ -73,6 +74,56 @@ export async function ingressMaintenanceSmoke({ certificate, trafficFile }) {
     });
   }
   try {
+    const maxPolicy = "frame-ancestors https://web.max.ru";
+    for (const [method, path] of [
+      ["GET", "/mini/max"],
+      ["GET", "/mini/max?startapp=housing"],
+      ["HEAD", "/mini/max"],
+    ]) {
+      const { status, headers } = await request(path, { method });
+      assert.equal(status, 200, path);
+      assert.equal(headers["content-security-policy"], maxPolicy, path);
+      assert.equal(headers["x-frame-options"], undefined, path);
+      assert.equal(headers["referrer-policy"], "no-referrer", path);
+      assert.equal(headers["x-content-type-options"], "nosniff", path);
+      assert.match(headers["cache-control"], /(?:^|,\s*)no-store(?:,|$)/, path);
+    }
+    const conditionalMax = await request("/mini/max", {
+      headers: { "if-none-match": '"citygo-max-smoke-stale"' },
+    });
+    assert.equal(conditionalMax.status, 200);
+    assert.equal(conditionalMax.headers["content-security-policy"], maxPolicy);
+    assert.equal(conditionalMax.headers["x-frame-options"], undefined);
+    assert.match(
+      conditionalMax.headers["cache-control"],
+      /(?:^|,\s*)no-store(?:,|$)/,
+    );
+    for (const path of [
+      "/",
+      "/admin",
+      "/mini/telegram",
+      "/mini/max/",
+      "/mini/Max",
+      "/mini/%6dax",
+      "/mini/max/other",
+      "/paid-pixels/frame.js",
+    ]) {
+      const { headers } = await request(path);
+      assert.equal(headers["x-frame-options"], "DENY", path);
+      assert.notEqual(headers["content-security-policy"], maxPolicy, path);
+    }
+    const wrongMethod = await request("/mini/max", { method: "OPTIONS" });
+    assert.equal(wrongMethod.headers["x-frame-options"], "DENY");
+    assert.notEqual(wrongMethod.headers["content-security-policy"], maxPolicy);
+    const paidFrame = await request("/paid-pixels/frame.html");
+    assert.equal(paidFrame.status, 200);
+    assert.equal(paidFrame.headers["x-frame-options"], "SAMEORIGIN");
+    assert.match(
+      paidFrame.headers["content-security-policy"],
+      /frame-ancestors 'self'/,
+    );
+    assert.equal(paidFrame.headers["referrer-policy"], "no-referrer");
+
     let first;
     const started = new Promise((resolve) => {
       first = resolve;
@@ -125,6 +176,8 @@ export async function ingressMaintenanceSmoke({ certificate, trafficFile }) {
         ["GET", "/api/health"],
         ["OPTIONS", "/api/write"],
         ["HEAD", "/api/ready"],
+        ["GET", "/mini/max"],
+        ["GET", "/mini/max?startapp=housing"],
       ])
         assertMaintenanceResponse(await request(path, { method }), {
           head: method === "HEAD",
@@ -147,7 +200,7 @@ export async function ingressMaintenanceSmoke({ certificate, trafficFile }) {
       assert.equal(unavailable.status, 503);
       assert.deepEqual(JSON.parse(unavailable.body), { fixtureUpstream: true });
       console.log(
-        "Ingress maintenance passed: closed admission/keep-alive, no upstream write, active SSE completed, explicit reopen, upstream errors preserved",
+        "Ingress passed: scoped MAX Web framing, preserved paid frame, closed admission/keep-alive, no upstream write, active SSE completed, explicit reopen, upstream errors preserved",
       );
     } finally {
       // Destroy fixture sockets before waiting if an assertion interrupted the test.

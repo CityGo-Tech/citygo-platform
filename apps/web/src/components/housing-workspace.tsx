@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ApiError, createClient } from "@citygo/api-client";
+import { ApiError } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import type { HousingWorkspace } from "@citygo/contracts";
 import { Button, Card, Field } from "@citygo/ui-web";
 import { housingFirstPaymentDetails } from "./housing-first-payment";
@@ -21,7 +22,7 @@ type PlanDraft = {
   threadId: string;
   criteria: Omit<Criteria, "budgetRub"> & { budget: string };
 };
-type CityGoClient = ReturnType<typeof createClient>;
+type CityGoClient = ReturnType<typeof createWebClient>;
 type Mutation =
   | { kind: "plan"; input: Parameters<CityGoClient["saveHousingPlan"]>[0] }
   | {
@@ -135,7 +136,7 @@ export function HousingWorkspaceView({
   useEffect(() => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, sessionSignal]);
-    const api = createClient("/api", { signal: () => signal });
+    const api = createWebClient({ signal: () => signal });
     let running = false;
     let pending: Mutation | null = null;
     let lastSnapshot: HousingWorkspace | null = null;

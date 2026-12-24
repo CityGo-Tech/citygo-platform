@@ -8,7 +8,6 @@ import {
   ownerNpdReceiptListSchema,
 } from "@citygo/contracts";
 import { DomainError, NpdReceipts, type Database } from "@citygo/db";
-import { tokenHash } from "./auth.js";
 
 const params = z.strictObject({ id: z.uuid() });
 const emptyQuery = z.strictObject({});
@@ -45,20 +44,18 @@ export function registerNpdReceipts(
   app: FastifyInstance,
   options: {
     db: Database;
-    sessionName: string;
+    sessionTokenHash: (request: FastifyRequest) => string | undefined;
     authenticate: (request: FastifyRequest) => Promise<{ id: string }>;
   },
 ) {
   const receipts = new NpdReceipts(options.db);
   async function context(request: FastifyRequest) {
     const user = await options.authenticate(request);
-    const token = request.headers.authorization?.startsWith("Bearer ")
-      ? request.headers.authorization.slice(7)
-      : request.cookies[options.sessionName];
-    if (!token) throw new DomainError(401, "Войдите в аккаунт");
+    const sessionTokenHash = options.sessionTokenHash(request);
+    if (!sessionTokenHash) throw new DomainError(401, "Войдите в аккаунт");
     // The store rechecks this exact session, active account, password status
     // and current role inside its security transaction. No stale role ticket.
-    return { userId: user.id, sessionTokenHash: tokenHash(token) };
+    return { userId: user.id, sessionTokenHash };
   }
   app.get("/v1/admin/npd/receipts", async (request) => {
     const actor = await context(request);

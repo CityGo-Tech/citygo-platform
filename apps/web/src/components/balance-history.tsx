@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@citygo/api-client";
+import { createWebClient } from "./web-api-client";
 import {
   formatSignedMoneyMicros,
   type BalanceHistoryEntry,
@@ -55,7 +55,7 @@ export function BalanceHistoryPanel({
     const current = createBalanceHistoryResource({
       userId,
       signal,
-      client: createClient("/api", { signal: () => signal }),
+      client: createWebClient({ signal: () => signal }),
       publish: (state) =>
         setSnapshot({ owner: userId, signal: sessionSignal, state }),
       onAccessDenied: () => denied.current(),
