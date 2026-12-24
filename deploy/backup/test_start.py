@@ -252,7 +252,7 @@ class Validation(unittest.TestCase):
                           s.CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_ASSISTANT_MODES_PROFILE,
                           s.CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_ASSISTANT_MODES_GIGACHAT_FLAT3_PROFILE,
                           s.POSTPAY_ACTUAL_PROFILE, s.POSTPAY_CONTEXT64_PROFILE, s.POSTPAY_MEMORY_PROFILE,
-                          s.POSTPAY_NATIVE_SEARCH_PROFILE, s.POSTPAY_NATIVE_SEARCH_MAX_PROFILE})
+                          s.POSTPAY_NATIVE_SEARCH_PROFILE, *s.MAX_BOT_PROFILES})
         for key in value:
             missing = dict(value); del missing[key]
             with self.subTest(missing=key), self.assertRaises(b.BackupError): validate(missing)
@@ -980,10 +980,21 @@ class Validation(unittest.TestCase):
         with self.assertRaises(b.BackupError): s.approval(encoded({**permission, "version": 17}), now)
         self.assertNotEqual(t.sha256(encoded(old)), permission["api_secret_sha256"])
 
+        # Keep the v18 credentials, but require a new version-bound start decision.
+        chat = s.POSTPAY_NATIVE_SEARCH_MAX_CHAT_PROFILE
+        self.assertEqual(validate(value, chat), encoded(value))
+        with self.assertRaises(b.BackupError): validate({**value, "MAX_AI_CHAT_MODE": "postpay_actual_v1"}, chat)
+        grant = {**permission, "version": 19, "profile": chat}
+        self.assertEqual(s.approval(encoded(grant), now), grant)
+        for wrong in ({**grant, "version": 18}, {**permission, "version": 19}, {**grant, "allow_traffic": True}):
+            with self.assertRaises(b.BackupError): s.approval(encoded(wrong), now)
+        self.assertIn(chat, s.CLOSED_ONLY_PROFILES)
+        self.assertEqual(s.profile_environment(chat),
+                         {"LLM_PROVIDER": "routerai", "CITYGO_AI_PROFILE": "postpay-native-search-max-chat-v1"})
 
 
 def routerai_fixture(profile=s.ROUTERAI_PROFILE):
-    if profile == s.POSTPAY_NATIVE_SEARCH_MAX_PROFILE:
+    if profile in s.MAX_BOT_PROFILES:
         return {**routerai_fixture(s.POSTPAY_NATIVE_SEARCH_PROFILE), s.MAX_TOKEN_KEY: "offline-synthetic-max-token"}
     if profile == s.POSTPAY_NATIVE_SEARCH_PROFILE:
         return json.loads((Path(__file__).resolve().parent.parent / "fixtures" /

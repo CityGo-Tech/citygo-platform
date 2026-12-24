@@ -41,7 +41,9 @@ POSTPAY_CONTEXT64_PROFILE = "citygo-api-web-postpay-context64-v1"
 POSTPAY_MEMORY_PROFILE = "citygo-api-web-postpay-memory-v1"
 POSTPAY_NATIVE_SEARCH_PROFILE = "citygo-api-web-postpay-native-search-v1"
 POSTPAY_NATIVE_SEARCH_MAX_PROFILE = "citygo-api-web-postpay-native-search-max-v1"
-POSTPAY_NATIVE_SEARCH_PROFILES = (POSTPAY_NATIVE_SEARCH_PROFILE, POSTPAY_NATIVE_SEARCH_MAX_PROFILE)
+POSTPAY_NATIVE_SEARCH_MAX_CHAT_PROFILE = "citygo-api-web-postpay-native-search-max-chat-v1"
+MAX_BOT_PROFILES = (POSTPAY_NATIVE_SEARCH_MAX_PROFILE, POSTPAY_NATIVE_SEARCH_MAX_CHAT_PROFILE)
+POSTPAY_NATIVE_SEARCH_PROFILES = (POSTPAY_NATIVE_SEARCH_PROFILE, *MAX_BOT_PROFILES)
 MAX_TOKEN_KEY = "MAX_MINI_APP_BOT_TOKEN"
 PROFILE_VERSIONS = {PROFILE: 1, ROUTERAI_PROFILE: 2, CITYGO_10X_PROFILE: 3,
                     CITYGO_10X_YOOKASSA_LIVE_PROFILE: 4, CITYGO_10X_YOOKASSA_LIVE_CN_PROFILE: 5,
@@ -54,7 +56,8 @@ PROFILE_VERSIONS = {PROFILE: 1, ROUTERAI_PROFILE: 2, CITYGO_10X_PROFILE: 3,
                     CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_ASSISTANT_MODES_PROFILE: 12,
                     CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_ASSISTANT_MODES_GIGACHAT_FLAT3_PROFILE: 13,
                     POSTPAY_ACTUAL_PROFILE: 14, POSTPAY_CONTEXT64_PROFILE: 15,
-                    POSTPAY_MEMORY_PROFILE: 16, POSTPAY_NATIVE_SEARCH_PROFILE: 17, POSTPAY_NATIVE_SEARCH_MAX_PROFILE: 18}
+                    POSTPAY_MEMORY_PROFILE: 16, POSTPAY_NATIVE_SEARCH_PROFILE: 17, POSTPAY_NATIVE_SEARCH_MAX_PROFILE: 18,
+                    POSTPAY_NATIVE_SEARCH_MAX_CHAT_PROFILE: 19}
 CLOSED_ONLY_PROFILES = frozenset((CITYGO_10X_YOOKASSA_LIVE_PROFILE, CITYGO_10X_YOOKASSA_LIVE_CN_PROFILE,
                                 CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_PROFILE,
                                 CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_PROFILE,
@@ -195,7 +198,7 @@ def api_secret(path, profile=PROFILE):
         prosto_keys = PROSTOSMS_PRIVATE_KEYS | set(PHONE_SMS_LIMITS) if profile in PROSTOSMS_PROFILES else set()
         modes_keys = ASSISTANT_MODES_KEYS if profile in ASSISTANT_MODES_PROFILES else set()
         giga_keys = {"GIGACHAT_CREDENTIALS"} if profile in (CITYGO_10X_YOOKASSA_LIVE_CN_FISCAL_OVERDRAFT_EMAIL_PROSTO_UNLIMITED_ASSISTANT_MODES_GIGACHAT_FLAT3_PROFILE, POSTPAY_ACTUAL_PROFILE, POSTPAY_CONTEXT64_PROFILE, POSTPAY_MEMORY_PROFILE, *POSTPAY_NATIVE_SEARCH_PROFILES) else set()
-        max_keys = {MAX_TOKEN_KEY} if profile == POSTPAY_NATIVE_SEARCH_MAX_PROFILE else set()
+        max_keys = {MAX_TOKEN_KEY} if profile in MAX_BOT_PROFILES else set()
         t.keys(value, {"DATABASE_URL", "ADMIN_USER_IDS", "ROUTERAI_API_KEY", "ROUTERAI_DATA_NOTICE",
                        "ROUTERAI_PRODUCTION_POLICY_ID"} | set(fixed) | set(ROUTERAI_LIMITS) | payment_keys | email_keys | phone_keys | prosto_keys | modes_keys | giga_keys | max_keys, "start-secret")
         b.require(all(type(v) is str and v.strip() == v and v and not any(ord(c) < 32 for c in v)
@@ -310,6 +313,7 @@ def profile_environment(profile):
     b.require(type(profile) is str and profile in PROFILE_VERSIONS, "start-profile")
     return ({"LLM_PROVIDER": "disabled"} if profile == PROFILE else
             {"LLM_PROVIDER": "routerai", "CITYGO_AI_PROFILE":
+             "postpay-native-search-max-chat-v1" if profile == POSTPAY_NATIVE_SEARCH_MAX_CHAT_PROFILE else
              "postpay-native-search-max-v1" if profile == POSTPAY_NATIVE_SEARCH_MAX_PROFILE else
              "postpay-native-search-v1" if profile == POSTPAY_NATIVE_SEARCH_PROFILE else
              "postpay-memory-v1" if profile == POSTPAY_MEMORY_PROFILE else
