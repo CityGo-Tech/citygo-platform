@@ -1,226 +1,162 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  View,
-  Text,
-  ScrollView,
-  Switch,
-  StyleSheet,
+  Image,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
+  ScrollView,
   StatusBar,
-  Linking,
+  StyleSheet,
+  Text,
+  View,
 } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import { randomUUID } from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
+import { useFonts } from "expo-font";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import {
   createClient,
   createSessionGuard,
-  createSessionStorage,
   createSessionLogout,
-  ApiError,
-  captureAiModeSelection,
-  isAiModeAvailable,
-  type AiModeConsentView,
+  createSessionStorage,
   type SessionTicket,
 } from "@citygo/api-client";
 import {
   changePasswordSchema,
-  credentialsSchema,
   loginSchema,
-  formatMoneyMicros,
-  formatSignedMoneyMicros,
-  CHAT_CHARACTER_LIMIT_LABEL,
-  CHAT_MAX_UTF16_UNITS,
-  chatCharacterCount,
-  chatTextError,
-  chatTextProblem,
   type Dashboard,
-  type AiModeId,
 } from "@citygo/contracts";
 import { tokens } from "@citygo/design-tokens";
 import { Button, Card, Field } from "@citygo/ui-native";
-import { questChecklist } from "@citygo/content";
+import { MobileEmailRegistration } from "./src/email-registration";
 import { MobilePasswordRecovery } from "./src/password-recovery";
-import { MobileAiModeSelector } from "./src/ai-mode-selector";
-import { MobileAiModeConsentModal } from "./src/ai-mode-consent-modal";
-import { createMobileAiModeConsent } from "./src/ai-mode-consent";
-import { mobileWebDestination, defaultMobileWebUrl } from "./src/web-links";
-import { MobileServiceConsents } from "./src/service-consents";
 import { MobilePersonalPlan, type MobilePlanAccess } from "./src/personal-plan";
-import { MobileMessageSources } from "./src/message-sources";
+import { MobileWalletProfile } from "./src/wallet-profile";
+import { MobileNativeConversations } from "./src/native-conversations";
+import { MobileServiceConsents } from "./src/service-consents";
 import {
   changeServiceConsent,
   createServiceConsentForm,
-  currentServiceConsentForm,
-  registrationConsentMatchesPolicy,
   serviceConsentChoice,
   type ServiceConsentForm,
 } from "./src/service-consent-state";
-import {
-  hasEmptyChargeBalance,
-  messageInterruptionLabel,
-} from "./src/chat-readiness";
-import {
-  allQuestsCompleted,
-  canStopChat,
-  completeQuest,
-  completionNotice,
-  createOperations,
-  operationLabel,
-  type CompletionReceipt,
-  type OperationKind,
-  type OperationTicket,
-  type PendingOperation,
-} from "./src/flow";
+import { nativeRuntimeConfig } from "./src/native-config";
+import citygoIcon from "../web/src/app/icon.png";
+import manropeFont from "../web/src/app/fonts/Manrope.ttf";
+
+const routing = nativeRuntimeConfig(
+  process.env.EXPO_PUBLIC_API_URL,
+  process.env.EXPO_PUBLIC_WEB_URL,
+  __DEV__,
+);
 const tokenStore = createSessionStorage({
   get: () => SecureStore.getItemAsync("citygo.session"),
   set: (token) => SecureStore.setItemAsync("citygo.session", token),
   remove: () => SecureStore.deleteItemAsync("citygo.session"),
 });
-const webAppUrl = process.env.EXPO_PUBLIC_WEB_URL ?? defaultMobileWebUrl;
+type Page = "home" | "plan" | "conversations" | "assistants" | "wallet";
+
 export default function App() {
-  const session = useRef<string | null>(null);
+  const [fontsLoaded] = useFonts({ Manrope: manropeFont });
   const [lifetime] = useState(createSessionGuard);
   const [logoutAttempt] = useState(() => createSessionLogout(tokenStore));
-  const refreshVersion = useRef(0);
-  const [pending, setPending] = useState<PendingOperation | null>(null);
-  const [operations] = useState(() => createOperations(setPending));
-  const [modeConsentView, setModeConsentView] = useState<AiModeConsentView>({
-    phase: "closed",
-  });
-  const modeConsentOpen = useRef(false);
-  const modeConsent = useRef<ReturnType<
-    typeof createMobileAiModeConsent
-  > | null>(null);
-  const busy = pending !== null || modeConsentView.phase !== "closed";
-  const [completion, setCompletion] = useState<CompletionReceipt | null>(null);
+  const token = useRef<string | null>(null);
+  const [authEpoch, setAuthEpoch] = useState(0);
+  const [board, setBoard] = useState<Dashboard | null>(null);
+  const [access, setAccess] = useState<MobilePlanAccess | null>(null);
+  const [page, setPage] = useState<Page>("home");
+  const [mode, setMode] = useState<"login" | "register" | "recover">("login");
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const operation = useRef(false);
+  const refreshSequence = useRef(0);
   const [storageBlocked, setStorageBlocked] = useState(false);
-  const base = process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:4000";
-  const api = useMemo(
-    () =>
-      createClient(base, {
-        fetch: expoFetch,
-        native: true,
-        token: () => session.current,
-        signal: () => lifetime.capture().signal,
-        onUnauthorized: () => {
-          void endSession(false);
-        },
-      }),
-    [base, lifetime],
-  );
-  const [board, setBoard] = useState<Dashboard | null>(null),
-    [ready, setReady] = useState(false),
-    [error, setError] = useState("");
-  const [planAccess, setPlanAccess] = useState<MobilePlanAccess | null>(null);
-  const [selectedAiMode, setSelectedAiMode] = useState<AiModeId>("balanced");
-  const [email, setEmail] = useState(""),
-    [password, setPassword] = useState(""),
-    [mode, setMode] = useState<"login" | "register" | "recover">("login");
+  const [connectionFailed, setConnectionFailed] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [passwordChange, setPasswordChange] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [consentForm, setConsentForm] = useState<ServiceConsentForm | null>(
     null,
   );
-  const [consentLoading, setConsentLoading] = useState(false),
-    [consentLoadError, setConsentLoadError] = useState(""),
-    [consentReload, setConsentReload] = useState(0);
-  const [registrationAvailability, setRegistrationAvailability] = useState<
-    "loading" | "disabled" | "required" | "unavailable"
-  >("loading");
-  const [showPasswordChange, setShowPasswordChange] = useState(false),
-    [currentPassword, setCurrentPassword] = useState(""),
-    [newPassword, setNewPassword] = useState(""),
-    [changingPassword, setChangingPassword] = useState(false);
-  const [text, setText] = useState(""),
-    [draft, setDraft] = useState(""),
-    [confirmed, setConfirmed] = useState(false),
-    [notice, setNotice] = useState("");
-  const [chatInputError, setChatInputError] = useState("");
-  const abort = useRef<AbortController | null>(null);
-  const contentScroll = useRef<ScrollView | null>(null);
-  const balanceSection = useRef<View | null>(null);
-  const scrollOffset = useRef(0);
-  function showBalance() {
-    const scroll = contentScroll.current;
-    const target = balanceSection.current;
-    const viewport = scroll?.getNativeScrollRef();
-    if (!scroll || !target || !viewport) return;
-    viewport.measureInWindow((_x, viewportY) => {
-      target.measureInWindow((_targetX, targetY) => {
-        scroll.scrollTo({
-          y: Math.max(0, scrollOffset.current + targetY - viewportY),
-          animated: true,
-        });
-      });
-    });
-  }
-  function clearUserState(owner?: string) {
-    setPlanAccess(null);
-    modeConsent.current?.cancel();
-    lifetime.reset(owner);
-    abort.current?.abort();
-    abort.current = null;
+  const [consentRetry, setConsentRetry] = useState(0);
+  const [consentError, setConsentError] = useState("");
+  const authTicket = useRef(lifetime.capture());
+  if (!authTicket.current.active()) authTicket.current = lifetime.capture();
+  const renderedAuthTicket = authTicket.current;
+
+  function resetView() {
+    lifetime.reset();
+    authTicket.current = lifetime.capture();
+    setAuthEpoch((v) => v + 1);
     setBoard(null);
-    setSelectedAiMode("balanced");
+    setAccess(null);
+    setPage("home");
     setEmail("");
     setPassword("");
-    setMode("login");
-    setConsentForm(null);
-    setConsentLoading(false);
-    setConsentLoadError("");
-    setRegistrationAvailability("loading");
-    setShowPasswordChange(false);
     setCurrentPassword("");
     setNewPassword("");
-    setChangingPassword(false);
-    setConfirmed(false);
-    setText("");
-    setChatInputError("");
-    setDraft("");
-    setNotice("");
-    setCompletion(null);
+    setPasswordChange(false);
+    setMode("login");
+    setConsentForm(null);
     setError("");
-    operations.reset();
-    setReady(true);
+    setNotice("");
+    setConnectionFailed(false);
   }
-  async function refresh(ticket = lifetime.capture()) {
+  function client(ticket: SessionTicket, credential = token.current) {
+    return createClient(routing.api, {
+      native: true,
+      fetch: expoFetch,
+      token: () => credential,
+      signal: () => ticket.signal,
+      onUnauthorized: () => {
+        if (credential && ticket.active() && token.current === credential)
+          void endSession(false);
+      },
+    });
+  }
+  async function refresh(
+    ticket = lifetime.capture(),
+    credential = token.current,
+  ) {
+    if (!credential) throw new Error("Войдите в аккаунт CityGo.");
     ticket.check();
-    const version = ++refreshVersion.current;
-    const next = await api.dashboard();
+    const sequence = ++refreshSequence.current;
+    const next = await client(ticket, credential).dashboard();
     ticket.check();
-    if (version !== refreshVersion.current) return;
+    if (sequence !== refreshSequence.current) return;
     if (lifetime.ownerChanged(next.user.id)) {
-      clearUserState(next.user.id);
-      setBoard(next);
-      ticket.check();
+      await endSession(false);
+      throw new Error("Сессия изменилась. Войдите снова.");
     }
     setBoard(next);
-    setCompletion((receipt) =>
-      receipt ? { ...receipt, quests: next.quests } : null,
+    setAccess((current) =>
+      current?.token === credential && current.userId === next.user.id
+        ? current
+        : { token: credential, userId: next.user.id, sessionTicket: ticket },
     );
-    return next;
+    setConnectionFailed(false);
   }
   async function endSession(revoke: boolean) {
-    const oldToken = session.current;
-    session.current = null;
-    clearUserState();
-    const ticket = lifetime.capture();
-    const operation = operations.begin("logout")!;
+    const oldToken = token.current;
+    token.current = null;
+    resetView();
+    setReady(true);
     setStorageBlocked(true);
+    const ticket = lifetime.capture();
     try {
-      // Always remove the device credential, even when the server is offline.
       const result = await logoutAttempt.run(
         revoke && oldToken
           ? async () => {
-              // This callback may run after retrying failed local deletion.
-              // Keep the original credential/intent, not the previous UI ticket.
               const controller = new AbortController();
               const timer = setTimeout(() => controller.abort(), 10000);
               try {
-                await createClient(base, {
-                  fetch: expoFetch,
+                await createClient(routing.api, {
                   native: true,
+                  fetch: expoFetch,
                   token: () => oldToken,
                   signal: () => controller.signal,
                 }).logout();
@@ -233,1109 +169,656 @@ export default function App() {
       ticket.check();
       setStorageBlocked(false);
       setNotice(
-        !result.revocationRequested
-          ? "Сессия завершилась. Войдите снова."
-          : result.serverRevoked
+        revoke
+          ? result.serverRevoked
             ? "Вы вышли из аккаунта."
-            : "Локальный выход выполнен. Отзыв сессии на сервере не подтверждён: нет связи или сервер недоступен.",
+            : "Вы вышли на этом устройстве. Сервер недоступен."
+          : "Войдите в аккаунт снова.",
       );
     } catch {
       if (ticket.active())
+        setError("Не удалось очистить сохранённый вход. Повторите очистку.");
+    }
+  }
+  async function run(task: (ticket: SessionTicket) => Promise<void>) {
+    if (operation.current || storageBlocked) return;
+    operation.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const ticket = lifetime.capture();
+    try {
+      await task(ticket);
+    } catch (failure) {
+      if (ticket.active())
         setError(
-          "Не удалось удалить сохранённую сессию с устройства. Повторите очистку перед новым входом.",
+          failure instanceof Error
+            ? failure.message
+            : "Не удалось выполнить действие. Проверьте соединение.",
         );
     } finally {
-      operation.finish();
+      operation.current = false;
+      setBusy(false);
     }
   }
-  function authenticate() {
-    if (mode === "recover") return;
-    if (operations.current() || storageBlocked) return;
-    const parsed = (
-      mode === "login" ? loginSchema : credentialsSchema
-    ).safeParse({ email, password });
-    if (!parsed.success) {
-      setError(
-        mode === "login"
-          ? "Введите логин или электронную почту и пароль."
-          : "Укажите электронную почту и пароль от 6 до 128 любых символов.",
-      );
-      return;
-    }
-    const consents =
-      mode === "register"
-        ? serviceConsentChoice(consentForm, consentScope)
-        : undefined;
-    if (mode === "register" && !consents) {
-      setError(
-        "Прочитайте условия и подтвердите согласие на обработку данных.",
-      );
-      return;
-    }
-    // Capture this exact version and explicit choice before clearing the view.
-    const input = { mode, ...parsed.data, consents: consents ?? undefined };
-    session.current = null;
-    clearUserState();
-    void act("auth", async (ticket) => {
-      // A failed initial restore may leave A's credential on disk while the
-      // sign-in form is visible. Clear it before attempting a different login.
+  async function installSession(credential: string, ticket: SessionTicket) {
+    ticket.check();
+    await tokenStore.save(credential, ticket);
+    ticket.check();
+    token.current = credential;
+    await refresh(ticket, credential);
+    ticket.check();
+    setPassword("");
+    setMode("login");
+    setReady(true);
+  }
+  useEffect(() => {
+    const ticket = lifetime.capture();
+    void (async () => {
       try {
-        await tokenStore.clear();
+        let saved: string | null;
+        try {
+          saved = await tokenStore.load(ticket);
+        } catch (failure) {
+          if (ticket.active()) setStorageBlocked(true);
+          throw failure;
+        }
+        ticket.check();
+        token.current = saved;
+        if (saved) await refresh(ticket, saved);
+      } catch {
+        if (ticket.active()) {
+          setConnectionFailed(Boolean(token.current));
+          setError(
+            "Не удалось восстановить вход. Проверьте интернет и повторите.",
+          );
+        }
+      } finally {
+        if (ticket.active()) setReady(true);
+      }
+    })();
+    return () => lifetime.reset();
+    // This subscription belongs only to the mounted application lifetime.
+  }, [lifetime]);
+
+  const consentContext = board?.user.serviceConsentRequired
+    ? board.user.id
+    : null;
+  useEffect(() => {
+    setConsentForm(null);
+    setConsentError("");
+    if (!consentContext || !access || access.sessionTicket.signal.aborted)
+      return;
+    let mounted = true;
+    const ticket = access.sessionTicket;
+    void client(ticket, access.token)
+      .accountConsents()
+      .then(({ policy }) => {
+        if (mounted && ticket.active())
+          setConsentForm(
+            createServiceConsentForm(policy, {
+              context: consentContext,
+              signal: ticket.signal,
+            }),
+          );
+      })
+      .catch(() => {
+        if (mounted && ticket.active())
+          setConsentError("Не удалось загрузить условия.");
+      });
+    return () => {
+      mounted = false;
+    };
+    // The request is guarded by the access ticket, never another user's token.
+  }, [consentContext, access, consentRetry]);
+
+  function signIn() {
+    const input = loginSchema.safeParse({ email, password });
+    if (!input.success) {
+      setError("Введите логин или почту и пароль.");
+      return;
+    }
+    void run(async (ticket) => {
+      try {
+        await tokenStore.clear(ticket);
       } catch {
         if (ticket.active()) setStorageBlocked(true);
-        throw new Error(
-          "Не удалось удалить сохранённую сессию с устройства. Повторите очистку перед новым входом.",
-        );
+        throw new Error("Не удалось очистить прежний вход. Повторите очистку.");
       }
+      const result = await client(ticket, null).auth(
+        "login",
+        input.data.email,
+        input.data.password,
+      );
       ticket.check();
-      if (input.mode === "register") {
-        const policy = await api.registrationPolicy();
-        ticket.check();
-        if (policy.emailVerification !== "disabled") {
-          setPassword("");
-          setMode("register");
-          throw new Error(
-            policy.emailVerification === "required"
-              ? "Для регистрации с подтверждением почты откройте веб-версию CityGo. Затем войдите здесь с созданным аккаунтом."
-              : "Регистрация временно недоступна: отправка писем ещё не подключена. Если аккаунт уже есть, войдите.",
-          );
-        }
-        if (
-          !registrationConsentMatchesPolicy(
-            input.consents,
-            policy.consentPolicy,
-          )
-        ) {
-          setMode("register");
-          setEmail(input.email);
-          setConsentForm(null);
-          setConsentReload((version) => version + 1);
-          throw new Error(
-            "Условия регистрации изменились. Прочитайте актуальные условия и подтвердите согласие заново.",
-          );
-        }
-      }
-      let result;
-      try {
-        result = await api.auth(
-          input.mode,
-          input.email,
-          input.password,
-          input.consents,
-        );
-      } catch (failure) {
-        if (ticket.active() && input.mode === "register") {
-          setMode("register");
-          setEmail(input.email);
-        }
-        throw failure;
-      }
-      if (!result.token) throw new Error("Сервер не вернул сессию");
-      await tokenStore.save(result.token, ticket);
-      ticket.check();
-      session.current = result.token;
-      await refresh(ticket);
-    });
-  }
-  function acceptServiceConsents() {
-    if (operations.current() || storageBlocked || !board) return;
-    const choice = serviceConsentChoice(consentForm, consentScope);
-    if (!choice) return;
-    void act("refresh", async (ticket) => {
-      await api.setAccountConsents(choice);
-      ticket.check();
-      await refresh(ticket);
-      ticket.check();
-      setConsentForm(null);
-      setNotice("Согласия сохранены.");
+      if (!result.token) throw new Error("Сервер не подтвердил вход.");
+      await installSession(result.token, ticket);
     });
   }
   function changePassword() {
-    if (operations.current() || storageBlocked || !board) return;
     const input = changePasswordSchema.safeParse({
       currentPassword,
       password: newPassword,
     });
-    if (!input.success) {
-      setError(
-        "Введите текущий пароль и новый пароль от 6 до 128 любых символов.",
-      );
+    if (!input.success || !board) {
+      setError("Введите текущий и новый пароль от 6 до 128 символов.");
       return;
     }
     const owner = board.user.id;
-    void act("auth", async (ticket) => {
-      setChangingPassword(true);
-      try {
-        const result = await api.changePassword(
-          input.data.currentPassword,
-          input.data.password,
-        );
-        ticket.check();
-        if (!result.token || result.user.id !== owner) {
-          await endSession(false);
-          return;
-        }
-        try {
-          // The server rotated this credential. Serialize its write with logout;
-          // a stale ticket must never publish or restore another account's token.
-          await tokenStore.save(result.token, ticket);
-          ticket.check();
-        } catch {
-          if (!ticket.active()) return;
-          await endSession(false);
-          setError(
-            "Пароль изменён, но не удалось сохранить новую сессию. После очистки устройства войдите с новым паролем.",
-          );
-          return;
-        }
-        session.current = result.token;
-        setConsentForm(null);
-        setConsentReload((version) => version + 1);
-        setBoard((current) =>
-          current?.user.id === owner
-            ? { ...current, user: result.user }
-            : current,
-        );
-        setCurrentPassword("");
-        setNewPassword("");
-        setShowPasswordChange(false);
-        await refresh(ticket);
-        ticket.check();
-        setNotice("Пароль изменён. Остальные сессии аккаунта завершены.");
-      } finally {
-        if (ticket.active()) setChangingPassword(false);
-      }
-    });
-  }
-  useEffect(() => {
-    const ticket = lifetime.capture();
-    void (async () => {
-      const token = await tokenStore.load(ticket);
+    void run(async (ticket) => {
+      const result = await client(ticket).changePassword(
+        input.data.currentPassword,
+        input.data.password,
+      );
       ticket.check();
-      session.current = token;
-      if (token) await refresh(ticket);
-    })()
-      .catch((e) => {
-        if (ticket.active()) setError(e.message);
-      })
-      .finally(() => {
-        if (ticket.active()) setReady(true);
-      });
-    return () => {
-      lifetime.reset();
-      abort.current?.abort();
-      operations.reset();
-    };
-  }, []);
-  const quest =
-    board?.quests.find((q) => q.state === "in_progress") ??
-    board?.quests.find((q) => q.state === "available");
-  useEffect(() => setConfirmed(false), [quest?.id]);
-  async function act(
-    kind: OperationKind,
-    work: (ticket: SessionTicket, operation: OperationTicket) => Promise<void>,
-  ) {
-    // The selection owns a synchronous gate too: React may not have rendered
-    // disabled controls yet when a second press arrives.
-    if (modeConsentOpen.current) return;
-    const operation = operations.begin(kind);
-    if (!operation) return;
-    const ticket = lifetime.capture();
-    setError("");
-    setNotice("");
-    try {
-      await work(ticket, operation);
-    } catch (e) {
-      if (ticket.active()) {
-        if (
-          e instanceof ApiError &&
-          (e.serverCode === "SERVICE_CONSENT_REQUIRED" ||
-            e.serverCode === "AI_POLICY_CHANGED")
-        ) {
-          setConsentForm(null);
-          setConsentReload((version) => version + 1);
-          setBoard((current) =>
-            current
-              ? {
-                  ...current,
-                  user: { ...current.user, serviceConsentRequired: true },
-                }
-              : null,
-          );
-          try {
-            await refresh(ticket);
-          } catch {
-            /* Keep the original rejection; the next refresh can retry. */
-          }
-        }
-        if (ticket.active()) {
-          if (
-            e instanceof ApiError &&
-            e.serverCode === "SERVICE_CONSENT_POLICY_CHANGED"
-          ) {
-            setConsentForm(null);
-            setConsentReload((version) => version + 1);
-          }
-          setError(e instanceof Error ? e.message : "Ошибка запроса");
-        }
-      }
-    } finally {
-      operation.finish();
-    }
-  }
-  const recoverySession = lifetime.capture();
-  const modeConsentCallbacks = useRef({ refresh });
-  modeConsentCallbacks.current = { refresh };
-  useEffect(() => {
-    const owner = board?.user.id;
-    const token = session.current;
-    if (
-      !owner ||
-      !token ||
-      storageBlocked ||
-      showPasswordChange ||
-      board?.user.mustChangePassword ||
-      board?.user.serviceConsentRequired
-    )
-      return;
-    const ticket = lifetime.capture();
-    const current = createMobileAiModeConsent({
-      base,
-      token,
-      userId: owner,
-      ticket,
-      fetch: expoFetch,
-      refresh: (scope) => modeConsentCallbacks.current.refresh(scope),
-      select: setSelectedAiMode,
-      onAccessDenied: () => void endSession(false),
-      publish: (view) => {
-        modeConsentOpen.current = view.phase !== "closed";
-        setModeConsentView(view);
-      },
-    });
-    modeConsent.current = current;
-    return () => {
-      if (modeConsent.current === current) modeConsent.current = null;
-      current.dispose();
-    };
-  }, [
-    base,
-    board?.user.id,
-    board?.user.mustChangePassword,
-    board?.user.serviceConsentRequired,
-    showPasswordChange,
-    storageBlocked,
-    recoverySession.signal,
-  ]);
-  function selectAiMode(value: AiModeId) {
-    if (
-      operations.current() ||
-      modeConsentOpen.current ||
-      storageBlocked ||
-      !board ||
-      board.user.mustChangePassword ||
-      board.user.serviceConsentRequired
-    )
-      return;
-    const option = board.aiAccess.modes?.options.find(
-      (entry) => entry.id === value,
-    );
-    if (!option?.available) return;
-    if (option.consentRequired) void modeConsent.current?.open(value);
-    else setSelectedAiMode(value);
-  }
-  function openModeConsentLegal() {
-    if (modeConsentView.phase !== "ready" && modeConsentView.phase !== "saving")
-      return;
-    openWebDestination(
-      modeConsentView.consent.policy.personalData.url,
-      "Не удалось открыть условия.",
-    );
-  }
-  const consentScope = board?.user.serviceConsentRequired
-    ? { context: board.user.id, signal: recoverySession.signal }
-    : !board && mode === "register"
-      ? { context: "register", signal: recoverySession.signal }
-      : null;
-  const activeConsentForm = currentServiceConsentForm(
-    consentForm,
-    consentScope,
-  );
-  const consentChoice = serviceConsentChoice(consentForm, consentScope);
-  useEffect(() => {
-    const context = consentScope?.context;
-    const signal = recoverySession.signal;
-    setConsentForm(null);
-    setConsentLoadError("");
-    setConsentLoading(!!context);
-    if (!context || signal.aborted) return;
-    if (context === "register") setRegistrationAvailability("loading");
-    const controller = new AbortController();
-    const cancel = () => controller.abort();
-    signal.addEventListener("abort", cancel, { once: true });
-    const active = () => !signal.aborted && !controller.signal.aborted;
-    const policyApi = createClient(base, {
-      native: true,
-      fetch: expoFetch,
-      signal: () => controller.signal,
-      ...(context === "register" ? {} : { token: () => session.current }),
-    });
-    void (async () => {
-      if (context === "register") {
-        const registration = await policyApi.registrationPolicy();
-        if (!active()) return;
-        setRegistrationAvailability(registration.emailVerification);
-        if (registration.emailVerification !== "disabled") return;
-        setConsentForm(
-          createServiceConsentForm(registration.consentPolicy, {
-            context,
-            signal,
-          }),
-        );
+      if (!result.token || result.user.id !== owner) {
+        await endSession(false);
         return;
       }
-      const { policy } = await policyApi.accountConsents();
-      if (active())
-        setConsentForm(createServiceConsentForm(policy, { context, signal }));
-    })()
-      .catch(() => {
-        if (active())
-          setConsentLoadError(
-            "Не удалось загрузить актуальные условия. Проверьте связь и повторите.",
-          );
-      })
-      .finally(() => {
-        if (active()) setConsentLoading(false);
-      });
-    return () => {
-      signal.removeEventListener("abort", cancel);
-      controller.abort();
-    };
-  }, [base, consentScope?.context, recoverySession.signal, consentReload]);
-  function updateConsent(
-    purpose: "personalData" | "marketing",
-    granted: boolean,
-  ) {
-    setConsentForm((current) => {
-      const form = currentServiceConsentForm(current, consentScope);
-      return form ? changeServiceConsent(form, purpose, granted) : current;
+      await tokenStore.save(result.token, ticket);
+      ticket.check();
+      token.current = result.token;
+      setAccess(null);
+      setPage("home");
+      lifetime.reset(owner);
+      authTicket.current = lifetime.capture();
+      setAuthEpoch((v) => v + 1);
+      await refresh(authTicket.current, result.token);
+      setPasswordChange(false);
+      setCurrentPassword("");
+      setNewPassword("");
+      setNotice("Пароль изменён.");
     });
   }
-  function retryConsentPolicy() {
-    setConsentForm(null);
-    setConsentReload((version) => version + 1);
-  }
-  function openWebApp() {
-    openWebDestination(
-      "",
-      "Не удалось открыть веб-версию CityGo. Повторите попытку.",
-    );
-  }
-  function openWebDestination(path: string, message: string) {
+  const mustChangePassword = Boolean(board?.user.mustChangePassword);
+  const blocked = busy || storageBlocked;
+  const font = fontsLoaded ? styles.font : undefined;
+  const money = board?.aiAccess.credit
+    ? (board.aiAccess.credit.availableMicros / 1_000_000).toLocaleString(
+        "ru-RU",
+        { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+      )
+    : "—";
+  function leaveAuthentication(next: "login" | "register" | "recover") {
+    if (blocked) return;
+    token.current = null;
+    resetView();
+    setMode(next);
+    setReady(true);
+    // A cancelled confirmation may already be writing SecureStore. Queue the
+    // deletion after that write so Back cannot resurrect a saved credential.
+    setStorageBlocked(true);
     const ticket = lifetime.capture();
-    try {
-      const url = mobileWebDestination(webAppUrl, path);
-      void Linking.openURL(url).catch(() => {
-        if (ticket.active()) setError(message);
+    void tokenStore
+      .clear()
+      .then(() => {
+        if (ticket.active()) setStorageBlocked(false);
+      })
+      .catch(() => {
+        if (ticket.active())
+          setError("Не удалось очистить прежний вход. Повторите очистку.");
       });
-    } catch {
-      if (ticket.active()) setError(message);
-    }
   }
-  const consentFields = activeConsentForm ? (
-    <MobileServiceConsents
-      key={`${activeConsentForm.context}:${activeConsentForm.policy.version}`}
-      form={activeConsentForm}
-      disabled={busy || storageBlocked}
-      onChange={updateConsent}
-    />
-  ) : consentLoading || !consentLoadError ? (
-    <Text>Загружаем актуальные условия…</Text>
-  ) : (
-    <View style={{ gap: 10 }}>
-      <Text accessibilityRole="alert">
-        {consentLoadError || "Актуальные условия пока недоступны."}
-      </Text>
-      <Button
-        title="Повторить загрузку условий"
-        disabled={busy || storageBlocked}
-        onPress={retryConsentPolicy}
-      />
-    </View>
-  );
+  const authScreen =
+    !board && ready && !storageBlocked && !connectionFailed ? (
+      mode === "register" ? (
+        <MobileEmailRegistration
+          key={`register:${authEpoch}`}
+          base={routing.api}
+          sessionSignal={renderedAuthTicket.signal}
+          disabled={blocked}
+          onBack={() => leaveAuthentication("login")}
+          onRegistered={async (credential) => {
+            const ticket = renderedAuthTicket;
+            ticket.check();
+            if (storageBlocked)
+              throw new Error("Сначала очистите прежний вход.");
+            try {
+              await tokenStore.clear(ticket);
+            } catch {
+              if (ticket.active()) setStorageBlocked(true);
+              throw new Error("Не удалось сохранить вход.");
+            }
+            await installSession(credential, ticket);
+          }}
+        />
+      ) : mode === "recover" ? (
+        <MobilePasswordRecovery
+          key={`recover:${authEpoch}`}
+          base={routing.api}
+          sessionSignal={renderedAuthTicket.signal}
+          disabled={blocked}
+          onBack={() => leaveAuthentication("login")}
+          onRecovered={async () => {
+            const ticket = renderedAuthTicket;
+            ticket.check();
+            await tokenStore.clear(ticket);
+            ticket.check();
+            token.current = null;
+            leaveAuthentication("login");
+            setNotice("Пароль изменён. Войдите с новым паролем.");
+          }}
+        />
+      ) : null
+    ) : null;
   return (
     <SafeAreaProvider>
       <SafeAreaView style={styles.screen}>
+        <StatusBar barStyle="dark-content" />
         <KeyboardAvoidingView
           style={styles.screen}
           behavior={Platform.OS === "ios" ? "padding" : undefined}
         >
-          <StatusBar barStyle="dark-content" />
-          {board &&
-            planAccess &&
-            planAccess.userId === board.user.id &&
-            planAccess.sessionTicket.active() &&
-            !board.user.mustChangePassword &&
-            !board.user.serviceConsentRequired && (
-              <MobilePersonalPlan
-                base={base}
-                access={planAccess}
-                xp={board.xp}
-                onClose={() => setPlanAccess(null)}
-                onAccessDenied={() => void endSession(false)}
-                onOpenWebPlan={() => {
-                  setPlanAccess(null);
-                  openWebApp();
-                }}
+          <View style={styles.header}>
+            <View style={styles.brand}>
+              <Image
+                source={citygoIcon}
+                style={styles.icon}
+                accessibilityIgnoresInvertColors
               />
-            )}
-          <MobileAiModeConsentModal
-            view={modeConsentView}
-            onConfirm={(checked) => void modeConsent.current?.confirm(checked)}
-            onCancel={() => modeConsent.current?.cancel()}
-            onRetry={() => {
-              if (modeConsentView.phase !== "closed")
-                void modeConsent.current?.open(modeConsentView.mode);
-            }}
-            onLegal={openModeConsentLegal}
-          />
-          <ScrollView
-            ref={contentScroll}
-            onScroll={(event) => {
-              scrollOffset.current = event.nativeEvent.contentOffset.y;
-            }}
-            scrollEventThrottle={16}
-            contentContainerStyle={[
-              styles.content,
-              !board && mode === "recover" && styles.recoveryContent,
-            ]}
-            keyboardShouldPersistTaps="handled"
-          >
-            {!(mode === "recover" && !board) && (
-              <View style={styles.header}>
-                <Text style={styles.logo}>CityGo</Text>
-                <Text>{board ? board.xp + " XP" : "Ваш новый город"}</Text>
-              </View>
-            )}
-            {!!error && (
-              <Text accessibilityRole="alert" style={styles.error}>
-                {error}
-              </Text>
-            )}
-            {!!notice && <Text>{notice}</Text>}
-            {completion && (
-              <Text accessibilityLiveRegion="polite">
-                {completionNotice(completion)}
-              </Text>
-            )}
-            {pending && (
-              <Text accessibilityLiveRegion="polite">
-                {changingPassword
-                  ? "Меняем пароль…"
-                  : pending.kind === "refresh" &&
-                      board?.user.serviceConsentRequired
-                    ? "Сохраняем согласия…"
-                    : pending.kind === "start" && !board?.thread
-                      ? "Открываем диалог…"
-                      : operationLabel(pending)}
-              </Text>
-            )}
-            {storageBlocked && (
-              <Button
-                title="Повторить очистку сессии"
-                disabled={busy}
-                onPress={() => void endSession(false)}
-              />
-            )}
-            {!ready ? (
-              <Text>Загрузка…</Text>
-            ) : !board && mode === "recover" ? (
-              <MobilePasswordRecovery
-                base={base}
-                sessionSignal={recoverySession.signal}
-                disabled={storageBlocked || busy}
-                onBack={() => clearUserState()}
-                onRecovered={async () => {
-                  recoverySession.check();
-                  try {
-                    // Guard is checked INSIDE the serialized SecureStore queue.
-                    await tokenStore.clear(recoverySession);
-                    recoverySession.check();
-                  } catch (failure) {
-                    if (recoverySession.active()) setStorageBlocked(true);
-                    throw failure;
-                  }
-                  session.current = null;
-                  clearUserState();
-                  setNotice(
-                    "Пароль изменён. Все прежние сессии завершены. Войдите с новым паролем.",
-                  );
-                }}
-              />
-            ) : !board ? (
-              <Card>
-                <Text style={styles.title}>
-                  {mode === "login" ? "С возвращением" : "Начнём переезд"}
+              <Text style={[styles.logo, font]}>ситиго</Text>
+            </View>
+            {board &&
+              !mustChangePassword &&
+              !board.user.serviceConsentRequired && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Баланс CityGo ${money} рублей. Пополнить`}
+                  style={styles.balanceButton}
+                  onPress={() => setPage("wallet")}
+                >
+                  <Text style={[styles.balance, font]}>{money} ₽</Text>
+                </Pressable>
+              )}
+          </View>
+          {authScreen ? (
+            authScreen
+          ) : (
+            <ScrollView
+              contentContainerStyle={styles.content}
+              keyboardShouldPersistTaps="handled"
+            >
+              {!!error && (
+                <Text accessibilityRole="alert" style={styles.error}>
+                  {error}
                 </Text>
-                {mode === "register" &&
-                registrationAvailability !== "disabled" ? (
-                  <>
-                    <Text>
-                      {registrationAvailability === "required"
-                        ? "Для регистрации с подтверждением почты откройте веб-версию CityGo. Затем войдите здесь с созданным аккаунтом."
-                        : registrationAvailability === "unavailable"
-                          ? "Регистрация временно недоступна: отправка писем ещё не подключена. Если аккаунт уже есть, войдите."
-                          : consentLoading || !consentLoadError
-                            ? "Проверяем способ регистрации…"
-                            : consentLoadError ||
-                              "Не удалось проверить способ регистрации."}
-                    </Text>
-                    {registrationAvailability === "required" ? (
-                      <Button
-                        title="Открыть веб-версию CityGo"
-                        disabled={busy || storageBlocked}
-                        onPress={openWebApp}
-                      />
-                    ) : (
-                      !consentLoading &&
-                      (registrationAvailability === "unavailable" ||
-                        !!consentLoadError) && (
-                        <Button
-                          title="Проверить регистрацию ещё раз"
-                          disabled={busy || storageBlocked}
-                          onPress={retryConsentPolicy}
-                        />
-                      )
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <Field
-                      label={
-                        mode === "login"
-                          ? "Логин или электронная почта"
-                          : "Электронная почта"
-                      }
-                      value={email}
-                      onChangeText={setEmail}
-                      autoCapitalize="none"
-                      keyboardType={
-                        mode === "login" ? "default" : "email-address"
-                      }
-                      autoComplete={mode === "login" ? "username" : "email"}
-                      maxLength={254}
-                      editable={!busy && !storageBlocked}
-                    />
-                    <Field
-                      label={
-                        mode === "login"
-                          ? "Пароль"
-                          : "Пароль · от 6 любых символов"
-                      }
-                      value={password}
-                      onChangeText={setPassword}
-                      secureTextEntry
-                      maxLength={128}
-                      editable={!busy && !storageBlocked}
-                      autoComplete={
-                        mode === "login" ? "current-password" : "new-password"
-                      }
-                    />
-                    {mode === "register" && consentFields}
-                    <Button
-                      title={mode === "login" ? "Войти" : "Создать аккаунт"}
-                      disabled={
-                        busy ||
-                        storageBlocked ||
-                        (mode === "register" && !consentChoice)
-                      }
-                      onPress={authenticate}
-                    />
-                  </>
-                )}
-                <Button
-                  title={
-                    mode === "login"
-                      ? "Создать новый аккаунт"
-                      : "Уже есть аккаунт"
-                  }
-                  disabled={busy || storageBlocked}
-                  onPress={() => {
-                    const next = mode === "login" ? "register" : "login";
-                    clearUserState();
-                    setMode(next);
-                  }}
-                />
-                <Button
-                  title="Не помню пароль"
-                  disabled={busy || storageBlocked}
-                  onPress={() => {
-                    clearUserState();
-                    setMode("recover");
-                  }}
-                />
-              </Card>
-            ) : board.user.mustChangePassword || showPasswordChange ? (
-              <Card>
-                <Text style={styles.title}>Смена пароля</Text>
-                <Text>
-                  {board.user.mustChangePassword
-                    ? "Перед продолжением замените временный пароль. Пока он не изменён, чат и администрирование недоступны."
-                    : "После смены пароля остальные сессии аккаунта завершатся."}
+              )}
+              {!!notice && (
+                <Text accessibilityLiveRegion="polite" style={styles.copy}>
+                  {notice}
                 </Text>
-                <Field
-                  label="Текущий пароль"
-                  value={currentPassword}
-                  onChangeText={setCurrentPassword}
-                  secureTextEntry
-                  autoComplete="current-password"
-                  maxLength={128}
-                  editable={!busy}
-                />
-                <Field
-                  label="Новый пароль · от 6 любых символов"
-                  value={newPassword}
-                  onChangeText={setNewPassword}
-                  secureTextEntry
-                  autoComplete="new-password"
-                  maxLength={128}
-                  editable={!busy}
-                />
-                <Button
-                  title="Сохранить новый пароль"
-                  disabled={busy || storageBlocked}
-                  onPress={changePassword}
-                />
-                {!board.user.mustChangePassword && (
-                  <Button
-                    title="Отмена"
-                    disabled={busy}
-                    onPress={() => {
-                      setShowPasswordChange(false);
-                      setCurrentPassword("");
-                      setNewPassword("");
-                    }}
-                  />
-                )}
-              </Card>
-            ) : board.user.serviceConsentRequired ? (
-              <Card>
-                <Text style={styles.title}>Перед продолжением</Text>
-                <Text>
-                  Для продолжения примите актуальные условия обработки данных.
-                  Рекламная рассылка необязательна.
-                </Text>
-                {consentFields}
-                <Button
-                  title="Принять и продолжить"
-                  disabled={busy || storageBlocked || !consentChoice}
-                  onPress={acceptServiceConsents}
-                />
-                <Button
-                  title="Изменить пароль"
-                  disabled={busy || storageBlocked}
-                  onPress={() => {
-                    setShowPasswordChange(true);
-                    setCurrentPassword("");
-                    setNewPassword("");
-                  }}
-                />
-              </Card>
-            ) : (
-              <>
+              )}
+              {!ready ? (
+                <Text>Загрузка CityGo…</Text>
+              ) : storageBlocked ? (
                 <Card>
-                  <Text style={styles.title}>Мой план</Text>
-                  <Text>Сохранённые шаги вашего переезда и прогресс.</Text>
+                  <Text style={styles.title}>Нужно очистить прежний вход</Text>
                   <Button
-                    title="Открыть мои шаги"
-                    disabled={busy || !!board.user.serviceConsentRequired}
-                    onPress={() => {
-                      const token = session.current;
-                      const ticket = lifetime.capture();
-                      if (!token || !ticket.active()) return;
-                      setPlanAccess({
-                        token,
-                        userId: board.user.id,
-                        sessionTicket: ticket,
-                      });
-                    }}
+                    title="Повторить очистку"
+                    onPress={() => void endSession(false)}
                   />
                 </Card>
+              ) : connectionFailed && !board ? (
                 <Card>
-                  <Text style={styles.title}>
-                    {board.profile
-                      ? `Ваш переезд в ${board.profile.targetCity}`
-                      : "Начните с разговора"}
-                  </Text>
-                  {board.profile ? (
-                    <Text>
-                      {board.profile.monthlyBudget.toLocaleString("ru-RU")} ₽ /
-                      месяц · {board.profile.moveTargetDate}
-                    </Text>
-                  ) : (
-                    <Text>
-                      Помощник уточнит вашу ситуацию постепенно и поможет с
-                      первым шагом. Если бюджет, дата или район пока неизвестны
-                      — это нормально. Обязательной анкеты нет.
-                    </Text>
-                  )}
-                  {board.quests.map((q) => (
-                    <Text key={q.id}>
-                      {q.state === "completed" ? "✓" : "○"} {q.title}
-                    </Text>
-                  ))}
+                  <Text style={styles.title}>Нет связи с CityGo</Text>
                   <Button
-                    title="Обновить состояние"
+                    title="Повторить подключение"
                     disabled={busy}
+                    onPress={() => void run((ticket) => refresh(ticket))}
+                  />
+                  <Button
+                    title="Выйти на этом устройстве"
+                    onPress={() => void endSession(true)}
+                  />
+                </Card>
+              ) : !board ? (
+                <Card>
+                  <Text style={[styles.title, font]}>С возвращением</Text>
+                  <Text style={styles.copy}>Войдите в свой аккаунт CityGo</Text>
+                  <Field
+                    label="Логин или электронная почта"
+                    value={email}
+                    onChangeText={setEmail}
+                    autoCapitalize="none"
+                    autoComplete="username"
+                    maxLength={254}
+                    editable={!blocked}
+                  />
+                  <Field
+                    label="Пароль"
+                    value={password}
+                    onChangeText={setPassword}
+                    secureTextEntry
+                    autoComplete="current-password"
+                    maxLength={128}
+                    editable={!blocked}
+                  />
+                  <Button
+                    title={busy ? "Входим…" : "Войти"}
+                    disabled={blocked}
+                    onPress={signIn}
+                  />
+                  <TextButton
+                    title="Не помню пароль"
+                    disabled={blocked}
+                    onPress={() => leaveAuthentication("recover")}
+                  />
+                  <TextButton
+                    title="Создать аккаунт"
+                    disabled={blocked}
+                    onPress={() => leaveAuthentication("register")}
+                  />
+                </Card>
+              ) : mustChangePassword || passwordChange ? (
+                <Card>
+                  <Text style={[styles.title, font]}>Изменить пароль</Text>
+                  {mustChangePassword && (
+                    <Text>Перед продолжением замените временный пароль.</Text>
+                  )}
+                  <Field
+                    label="Текущий пароль"
+                    value={currentPassword}
+                    onChangeText={setCurrentPassword}
+                    secureTextEntry
+                    autoComplete="current-password"
+                    maxLength={128}
+                    editable={!blocked}
+                  />
+                  <Field
+                    label="Новый пароль"
+                    value={newPassword}
+                    onChangeText={setNewPassword}
+                    secureTextEntry
+                    autoComplete="new-password"
+                    maxLength={128}
+                    editable={!blocked}
+                  />
+                  <Button
+                    title="Сохранить пароль"
+                    onPress={changePassword}
+                    disabled={blocked}
+                  />
+                  {!mustChangePassword && (
+                    <TextButton
+                      title="Отмена"
+                      disabled={blocked}
+                      onPress={() => {
+                        setPasswordChange(false);
+                        setCurrentPassword("");
+                        setNewPassword("");
+                      }}
+                    />
+                  )}
+                </Card>
+              ) : board.user.serviceConsentRequired ? (
+                <Card>
+                  <Text style={[styles.title, font]}>Перед продолжением</Text>
+                  <Text>
+                    Примите актуальные условия обработки данных. Рекламная
+                    рассылка необязательна.
+                  </Text>
+                  {consentForm ? (
+                    <MobileServiceConsents
+                      form={consentForm}
+                      disabled={blocked}
+                      onChange={(purpose, granted) =>
+                        setConsentForm((current) =>
+                          current
+                            ? changeServiceConsent(current, purpose, granted)
+                            : null,
+                        )
+                      }
+                    />
+                  ) : (
+                    <Text>{consentError || "Загружаем условия…"}</Text>
+                  )}
+                  {!!consentError && (
+                    <TextButton
+                      title="Повторить загрузку"
+                      onPress={() => setConsentRetry((v) => v + 1)}
+                    />
+                  )}
+                  <Button
+                    title="Принять и продолжить"
+                    disabled={blocked || !consentForm?.personalData}
                     onPress={() =>
-                      void act("refresh", async (ticket) => {
+                      void run(async (ticket) => {
+                        const choice = serviceConsentChoice(consentForm, {
+                          context: board.user.id,
+                          signal: ticket.signal,
+                        });
+                        if (!choice) return;
+                        await client(ticket).setAccountConsents(choice);
+                        ticket.check();
                         await refresh(ticket);
                       })
                     }
                   />
-                  {!board.thread && (
+                </Card>
+              ) : (
+                <>
+                  <View style={styles.hero}>
+                    <Text style={[styles.kicker, font]}>ВАШ НОВЫЙ ГОРОД</Text>
+                    <Text style={[styles.heroTitle, font]}>
+                      Переезд начинается{"\n"}с понятного шага
+                    </Text>
+                    <Text style={[styles.copy, font]}>
+                      Планируйте, сохраняйте важное и общайтесь с помощниками.
+                    </Text>
+                  </View>
+                  <Card>
+                    <Text style={[styles.kicker, font]}>БАЛАНС CITYGO</Text>
+                    <Text style={[styles.amount, font]}>{money} ₽</Text>
+                    <Text style={styles.copy}>Для общения с помощниками</Text>
                     <Button
-                      title="Начать диалог"
+                      title="Пополнить баланс"
+                      onPress={() => setPage("wallet")}
+                    />
+                  </Card>
+                  <Card>
+                    <Text style={[styles.title, font]}>Мой план</Text>
+                    <Text style={styles.copy}>
+                      Ваши сохранённые шаги и прогресс переезда.
+                    </Text>
+                    <Button
+                      title="Открыть мой план"
+                      onPress={() => setPage("plan")}
+                    />
+                  </Card>
+                  <Card>
+                    <Text style={[styles.title, font]}>Помощники рядом</Text>
+                    <Text style={styles.copy}>
+                      Обсудите переезд, жильё, работу и жизнь в новом городе.
+                    </Text>
+                    <Button
+                      title="Выбрать помощника"
+                      onPress={() => setPage("assistants")}
+                    />
+                  </Card>
+                  <Card>
+                    <Text style={[styles.title, font]}>Мой аккаунт</Text>
+                    <Text selectable style={styles.copy}>
+                      {board.user.email || board.user.username}
+                    </Text>
+                    <TextButton
+                      title="Телефон, подарок и история баланса"
+                      onPress={() => setPage("wallet")}
+                    />
+                    <TextButton
+                      title="Изменить пароль"
+                      onPress={() => setPasswordChange(true)}
+                    />
+                    <TextButton
+                      title="Обновить данные"
                       disabled={busy}
-                      onPress={() =>
-                        void act("start", async (ticket) => {
-                          await api.startConversation();
-                          await refresh(ticket);
-                        })
-                      }
+                      onPress={() => void run((ticket) => refresh(ticket))}
                     />
-                  )}
-                </Card>
-                {allQuestsCompleted(board.quests) && (
-                  <Card>
-                    <Text style={styles.title}>Все квесты плана завершены</Text>
-                    <Text>
-                      Прогресс сохранён. История чата остаётся доступной; новых
-                      квестов в текущем плане пока нет.
-                    </Text>
                   </Card>
-                )}
-                {quest && (
-                  <Card>
-                    <Text style={styles.title}>{quest.title}</Text>
-                    <Text>Награда: +{quest.xpReward} XP</Text>
-                    {quest.state === "available" ? (
-                      <Button
-                        title="Начать квест"
-                        disabled={busy}
-                        onPress={() =>
-                          void act("start", async (ticket) => {
-                            setCompletion(null);
-                            await api.start(quest.id);
-                            await refresh(ticket);
-                          })
-                        }
-                      />
-                    ) : (
-                      <>
-                        {questChecklist(quest.slug).map((item) => (
-                          <Text key={item}>• {item}</Text>
-                        ))}
-                        <View style={styles.row}>
-                          <Switch
-                            accessibilityLabel="Критерии обсуждены"
-                            value={confirmed}
-                            onValueChange={setConfirmed}
-                            disabled={busy || completion?.questId === quest.id}
-                          />
-                          <Text style={styles.flex}>
-                            Обсудил(а) критерии и готов(а) двигаться дальше
-                          </Text>
-                        </View>
-                        <Button
-                          title={`Завершить · +${quest.xpReward} XP`}
-                          disabled={
-                            busy ||
-                            !confirmed ||
-                            completion?.questId === quest.id
-                          }
-                          onPress={() =>
-                            void act("complete", (ticket) =>
-                              completeQuest({
-                                questId: quest.id,
-                                complete: api.complete,
-                                refresh,
-                                ticket,
-                                received: (receipt) => {
-                                  setCompletion(receipt);
-                                  setConfirmed(false);
-                                },
-                              }),
-                            )
-                          }
-                        />
-                      </>
-                    )}
-                  </Card>
-                )}
-                <Card>
-                  <Text style={styles.title}>
-                    {board.thread?.agentKey ?? "Помощник CityGo"} · AI
-                  </Text>
-                  <Text>
-                    Не отправляйте документы и платёжные данные. Ответы AI нужно
-                    проверять.
-                  </Text>
-                  {!isAiModeAvailable(
-                    board.aiAccess.modes,
-                    selectedAiMode,
-                    board.provider !== "unconfigured",
-                  ) && (
-                    <Text>
-                      {board.aiAccess.modes
-                        ? "Выбранный режим временно недоступен."
-                        : "Помощники временно недоступны."}
-                    </Text>
-                  )}
-                  {board.aiAccess?.credit && (
-                    <View
-                      ref={balanceSection}
-                      collapsable={false}
-                      testID="citygo-balance"
-                    >
-                      <Text style={styles.title}>Баланс CityGo</Text>
-                      <Text>
-                        {board.aiAccess.credit.bonusGranted
-                          ? "Подарок 500 ₽ уже начислен."
-                          : "Проверить телефон и статус подарка 500 ₽ можно в веб-кабинете CityGo."}
-                      </Text>
-                      <Text>
-                        Доступно:{" "}
-                        {formatSignedMoneyMicros(
-                          board.aiAccess.credit.availableMicros,
-                        )}{" "}
-                        ₽. Потрачено:{" "}
-                        {formatMoneyMicros(board.aiAccess.credit.spentMicros)}{" "}
-                        ₽.
-                      </Text>
-                      {board.aiAccess.credit.reservationMode ===
-                        "fixed5_overdraft" && (
-                        <Text>
-                          Ответы помощников оплачиваются с баланса. Если
-                          стоимость ответа превысит остаток, баланс может стать
-                          отрицательным.
-                        </Text>
-                      )}
-                      {(board.aiAccess.credit.outstandingDebtMicros ?? 0) >
-                        0 && (
-                        <Text>
-                          Задолженность:{" "}
-                          {formatSignedMoneyMicros(
-                            board.aiAccess.credit.outstandingDebtMicros!,
-                          )}{" "}
-                          ₽ CityGo. Она будет погашена из следующих пополнений.
-                        </Text>
-                      )}
-                      <Text>
-                        {board.aiAccess.credit.topUpAvailable
-                          ? "Для пополнения воспользуйтесь веб-кабинетом CityGo. В мобильном приложении оплата пока не подключена."
-                          : "Пополнение пока недоступно."}
-                      </Text>
-                      {!!board.aiAccess.credit.pending?.length && (
-                        <Text>
-                          Некоторые операции ещё обрабатываются. Баланс
-                          обновится после проверки.
-                        </Text>
-                      )}
-                    </View>
-                  )}
-                  {board.thread?.messages.map((m) => (
-                    <View key={m.id} style={styles.message}>
-                      <Text style={{ fontWeight: "700" }}>
-                        {m.role === "user" ? "Вы" : m.agentKey}
-                      </Text>
-                      <Text>{m.content || "Ответ не получен"}</Text>
-                      <MobileMessageSources
-                        message={m}
-                        ticket={recoverySession}
-                        open={(url) => Linking.openURL(url)}
-                        onOpenError={setError}
-                      />
-                      {m.status === "interrupted" && (
-                        <Text>{messageInterruptionLabel(m)}</Text>
-                      )}
-                    </View>
-                  ))}
-                  {!!draft && <Text>{draft}</Text>}
-                  {hasEmptyChargeBalance(board.aiAccess) && (
-                    <View>
-                      <Text>
-                        Недостаточно средств для нового ответа. Пополните баланс
-                        CityGo.
-                      </Text>
-                      <Text
-                        accessibilityRole="link"
-                        onPress={showBalance}
-                        style={{ textDecorationLine: "underline" }}
-                      >
-                        Баланс и пополнение
-                      </Text>
-                    </View>
-                  )}
-                  <Field
-                    label="Сообщение помощнику"
-                    value={text}
-                    onChangeText={(value) => {
-                      if (value.length > CHAT_MAX_UTF16_UNITS) {
-                        setChatInputError(chatTextError(value)!);
-                        return;
-                      }
-                      setChatInputError("");
-                      setText(value);
-                    }}
-                    multiline
-                    style={{
-                      minHeight: 72,
-                      maxHeight: 240,
-                      textAlignVertical: "top",
-                    }}
-                    editable={!busy}
-                  />
-                  {chatInputError || chatTextError(text) ? (
-                    <Text accessibilityRole="alert">
-                      {chatInputError || chatTextError(text)}
-                    </Text>
-                  ) : text.length >= 1000 &&
-                    text.length <= CHAT_MAX_UTF16_UNITS ? (
-                    <Text>
-                      {chatCharacterCount(text).toLocaleString("ru-RU")} /{" "}
-                      {CHAT_CHARACTER_LIMIT_LABEL} символов
-                    </Text>
-                  ) : null}
-                  <MobileAiModeSelector
-                    key={board.user.id}
-                    modes={board.aiAccess.modes}
-                    selected={selectedAiMode}
-                    disabled={busy}
-                    onSelect={selectAiMode}
-                  />
-                  <Button
-                    title="Отправить"
-                    disabled={
-                      busy ||
-                      !text.trim() ||
-                      chatTextProblem(text) !== null ||
-                      Boolean(chatInputError) ||
-                      !board.thread ||
-                      !board.aiAccess?.granted ||
-                      !isAiModeAvailable(
-                        board.aiAccess.modes,
-                        selectedAiMode,
-                        board.provider !== "unconfigured",
-                      )
+                </>
+              )}
+              {board && (
+                <TextButton
+                  title="Выйти из аккаунта"
+                  onPress={() => void endSession(true)}
+                />
+              )}
+            </ScrollView>
+          )}
+          {board &&
+            !mustChangePassword &&
+            !passwordChange &&
+            !board.user.serviceConsentRequired && (
+              <View style={styles.tabs}>
+                {(
+                  [
+                    ["plan", "Мой план"],
+                    ["conversations", "Диалоги"],
+                    ["assistants", "Помощники"],
+                    ["wallet", "Профиль"],
+                  ] as const
+                ).map(([destination, label]) => (
+                  <Pressable
+                    key={label}
+                    accessibilityRole="button"
+                    style={styles.tab}
+                    onPress={() => setPage(destination)}
+                  >
+                    <Text style={[styles.tabLabel, font]}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+          {board &&
+            access &&
+            access.sessionTicket.active() &&
+            !mustChangePassword &&
+            !board.user.serviceConsentRequired && (
+              <>
+                {page === "wallet" && (
+                  <MobileWalletProfile
+                    key={`wallet:${authEpoch}`}
+                    base={routing.api}
+                    access={access}
+                    credit={board.aiAccess.credit}
+                    onBalanceChanged={() =>
+                      refresh(access.sessionTicket, access.token)
                     }
-                    onPress={() =>
-                      void act("chat", async (ticket, operation) => {
-                        const textError = chatTextError(text);
-                        if (textError) throw new ApiError(400, textError);
-                        const message = text;
-                        const mode = captureAiModeSelection(
-                          board.aiAccess.modes,
-                          selectedAiMode,
-                        );
-                        const requestId = randomUUID();
-                        setText("");
-                        setDraft("");
-                        const controller = new AbortController();
-                        abort.current = controller;
-                        try {
-                          await api.stream(
-                            board.thread!.id,
-                            message,
-                            requestId,
-                            (event) => {
-                              if (!ticket.active()) return;
-                              if (event.type === "delta")
-                                setDraft((v) => v + event.text);
-                              if (event.type === "handoff")
-                                setNotice(event.reason);
-                            },
-                            controller.signal,
-                            board.aiAccess.policy?.id,
-                            board.aiAccess.credit?.reservationMode,
-                            mode,
-                          );
-                        } catch (e) {
-                          // A stale consent or quota rejection must not discard
-                          // the user's draft; resubmission remains explicit.
-                          if (!ticket.active()) return;
-                          if (!controller.signal.aborted) {
-                            setText(message);
-                            throw e;
-                          }
-                          setNotice("Ответ остановлен.");
-                        } finally {
-                          operation.refreshing();
-                          try {
-                            if (ticket.active()) await refresh(ticket);
-                          } finally {
-                            if (ticket.active()) {
-                              setDraft("");
-                              abort.current = null;
-                            }
-                          }
-                        }
-                      })
+                    onClose={() => setPage("home")}
+                    onAccessDenied={() => void endSession(false)}
+                  />
+                )}
+                {(page === "conversations" || page === "assistants") && (
+                  <MobileNativeConversations
+                    key={`${page}:${authEpoch}`}
+                    base={routing.api}
+                    access={access}
+                    board={board}
+                    initialView={
+                      page === "assistants" ? "assistants" : "conversations"
                     }
+                    onBalanceChanged={() =>
+                      refresh(access.sessionTicket, access.token)
+                    }
+                    onClose={() => setPage("home")}
+                    onAccessDenied={() => void endSession(false)}
                   />
-                  {canStopChat(pending) && (
-                    <Button
-                      title="Прервать ответ"
-                      onPress={() =>
-                        operations.stopChat(() => abort.current?.abort())
-                      }
-                    />
-                  )}
-                </Card>
-                <Card>
-                  <Text style={styles.title}>Профиль</Text>
-                  <Text>{board.user.username ?? board.user.email}</Text>
-                  <Text>Роль: {board.user.role ?? "не указана сервером"}</Text>
-                  <Button
-                    title="Изменить пароль"
-                    disabled={busy}
-                    onPress={() => {
-                      setShowPasswordChange(true);
-                      setCurrentPassword("");
-                      setNewPassword("");
-                    }}
+                )}
+                {page === "plan" && (
+                  <MobilePersonalPlan
+                    key={`plan:${authEpoch}`}
+                    base={routing.api}
+                    access={access}
+                    xp={board.xp}
+                    onClose={() => setPage("home")}
+                    onAccessDenied={() => void endSession(false)}
                   />
-                </Card>
+                )}
               </>
             )}
-            {board && (
-              <Button title="Выйти" onPress={() => void endSession(true)} />
-            )}
-          </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
     </SafeAreaProvider>
   );
 }
+function TextButton({
+  title,
+  onPress,
+  disabled = false,
+}: {
+  title: string;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      accessibilityState={{ disabled }}
+      onPress={onPress}
+      style={styles.textButton}
+    >
+      <Text style={[styles.link, disabled && { opacity: 0.5 }]}>{title}</Text>
+    </Pressable>
+  );
+}
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: tokens.color.background },
-  content: { padding: 20, paddingTop: 20, paddingBottom: 50, gap: 20 },
-  recoveryContent: { padding: 0, paddingTop: 0, gap: 0 },
+  font: { fontFamily: "Manrope" },
   header: {
+    minHeight: 72,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    backgroundColor: "#fff",
     flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 10,
+    alignItems: "center",
+    gap: 12,
   },
-  logo: { fontSize: 30, fontWeight: "800", color: tokens.color.primaryStrong },
+  brand: { flexDirection: "row", alignItems: "center", gap: 8 },
+  icon: { width: 42, height: 42, resizeMode: "contain" },
+  logo: { fontSize: 28, color: "#1a1d30", fontWeight: "800" },
+  balanceButton: {
+    borderWidth: 1,
+    borderColor: tokens.color.border,
+    padding: 10,
+    borderRadius: 16,
+  },
+  balance: { fontWeight: "700", color: tokens.color.foreground },
+  content: { padding: 16, paddingBottom: 28, gap: 18 },
   title: { fontSize: 23, fontWeight: "700", color: tokens.color.foreground },
-  error: { color: tokens.color.danger },
-  row: { flexDirection: "row", gap: 12, alignItems: "center" },
-  flex: { flex: 1 },
-  message: {
-    backgroundColor: "#edf0fc",
-    padding: 14,
-    borderRadius: 12,
-    gap: 7,
+  copy: { fontSize: 16, lineHeight: 25, color: tokens.color.foreground },
+  hero: { paddingVertical: 12, gap: 14 },
+  heroTitle: {
+    fontSize: 30,
+    lineHeight: 38,
+    fontWeight: "800",
+    color: tokens.color.foreground,
   },
+  kicker: {
+    color: tokens.color.primaryStrong,
+    fontWeight: "700",
+    fontSize: 12,
+    letterSpacing: 0.6,
+  },
+  amount: { fontSize: 32, color: tokens.color.foreground, fontWeight: "800" },
+  error: { color: tokens.color.danger, fontSize: 15, lineHeight: 23 },
+  link: { color: tokens.color.primaryStrong, fontWeight: "600", fontSize: 15 },
+  textButton: { paddingVertical: 12 },
+  tabs: {
+    flexDirection: "row",
+    backgroundColor: "#fff",
+    borderTopWidth: 1,
+    borderColor: tokens.color.border,
+    padding: 6,
+    gap: 4,
+  },
+  tab: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 54,
+    borderRadius: 14,
+    backgroundColor: "#f3f5ff",
+  },
+  tabLabel: { fontSize: 11, color: tokens.color.foreground, fontWeight: "600" },
 });

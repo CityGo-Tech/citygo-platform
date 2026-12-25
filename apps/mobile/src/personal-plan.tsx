@@ -11,9 +11,20 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { fetch as expoFetch } from "expo/fetch";
 import { useFonts } from "expo-font";
-import type { PersonalPlanState, SessionTicket } from "@citygo/api-client";
+import { randomUUID } from "expo-crypto";
+import {
+  createClient,
+  type PersonalPlanState,
+  type SessionTicket,
+} from "@citygo/api-client";
+import { Field } from "@citygo/ui-native";
 import { tokens } from "@citygo/design-tokens";
 import { createMobilePersonalPlan } from "./personal-plan-client";
+import {
+  createNativePlanEditor,
+  emptyNativePlanEditor,
+  type NativePlanEditorState,
+} from "./native-plan-editor";
 import citygoLogo from "../../web/public/figma/citygo-original-logo.png";
 import manropeFont from "../../web/src/app/fonts/Manrope.ttf";
 
@@ -30,14 +41,12 @@ export function MobilePersonalPlan({
   xp,
   onClose,
   onAccessDenied,
-  onOpenWebPlan,
 }: {
   base: string;
   access: MobilePlanAccess;
   xp: number;
   onClose: () => void;
   onAccessDenied: () => void;
-  onOpenWebPlan: () => void;
 }) {
   const [fontsLoaded] = useFonts({
     Manrope: manropeFont,
@@ -46,23 +55,63 @@ export function MobilePersonalPlan({
     access: MobilePlanAccess;
     state: PersonalPlanState;
   } | null>(null);
+  const [editorSnapshot, setEditorSnapshot] = useState<{
+    access: MobilePlanAccess;
+    state: NativePlanEditorState;
+  } | null>(null);
+  const editor = useRef<ReturnType<typeof createNativePlanEditor> | null>(null);
   const resource = useRef<ReturnType<typeof createMobilePersonalPlan> | null>(
     null,
   );
   const denied = useRef(onAccessDenied);
   denied.current = onAccessDenied;
   useEffect(() => {
+    let draft: ReturnType<typeof createNativePlanEditor> | null = null;
     const current = createMobilePersonalPlan({
       base,
       ...access,
       fetch: expoFetch,
       publish: (state) => setSnapshot({ access, state }),
-      onAccessDenied: () => denied.current(),
+      onAccessDenied: () => {
+        draft?.dispose();
+        denied.current();
+      },
     });
+    draft = createNativePlanEditor({
+      userId: access.userId,
+      sessionTicket: access.sessionTicket,
+      api: (signal) =>
+        createClient(base, {
+          native: true,
+          fetch: expoFetch,
+          token: () => access.token,
+          signal: () => signal,
+        }),
+      uuid: randomUUID,
+      canMutate: () => {
+        const state = current.snapshot();
+        return (
+          state.phase === "ready" && !state.mutating && !state.needsRefresh
+        );
+      },
+      refresh: async () => {
+        await current.load();
+        const state = current.snapshot();
+        return state.phase === "ready" && !state.needsRefresh;
+      },
+      publish: (state) => setEditorSnapshot({ access, state }),
+      onAccessDenied: () => {
+        current.dispose();
+        denied.current();
+      },
+    });
+    editor.current = draft;
     resource.current = current;
     void current.load();
     return () => {
+      draft.dispose();
       current.dispose();
+      if (editor.current === draft) editor.current = null;
       if (resource.current === current) resource.current = null;
     };
   }, [base, access]);
@@ -72,9 +121,32 @@ export function MobilePersonalPlan({
       ? snapshot.state
       : null;
   const actions = current ? resource.current : null;
+  const editing =
+    access.sessionTicket.active() && editorSnapshot?.access === access
+      ? editorSnapshot.state
+      : emptyNativePlanEditor();
+  const editorActions = current ? editor.current : null;
   const summary = current?.summary;
-  const busy = !current || current.phase === "loading" || current.mutating;
-  const blocked = busy || current?.needsRefresh || !actions;
+  const resourceBusy =
+    !current || current.phase === "loading" || current.mutating;
+  const busy = resourceBusy || editing.busy;
+  const blocked =
+    busy ||
+    current?.needsRefresh ||
+    editing.uncertain ||
+    editing.needsReload ||
+    !actions;
+  function close() {
+    editor.current?.dispose();
+    resource.current?.dispose();
+    editor.current = null;
+    resource.current = null;
+    onClose();
+  }
+  function editorBlocksResource() {
+    const state = editor.current?.snapshot();
+    return !!(state?.busy || state?.uncertain || state?.needsReload);
+  }
   const font = fontsLoaded ? styles.font : undefined;
   const copy = [styles.copy, font];
   const filters = [
@@ -87,7 +159,7 @@ export function MobilePersonalPlan({
     : 0;
 
   return (
-    <Modal animationType="slide" onRequestClose={onClose} visible>
+    <Modal animationType="slide" onRequestClose={close} visible>
       <SafeAreaView style={styles.screen}>
         <View style={styles.header}>
           <View accessible accessibilityLabel="Ситиго" style={styles.brand}>
@@ -108,8 +180,11 @@ export function MobilePersonalPlan({
           </View>
           <Text style={[styles.xp, font]}>{xp} XP</Text>
         </View>
-        <ScrollView contentContainerStyle={styles.content}>
-          <PlanButton title="Назад" onPress={onClose} secondary />
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+        >
+          <PlanButton title="Назад" onPress={close} secondary />
           <Text style={[styles.meta, font]}>CITYGO · ВАШ ПЕРЕЕЗД</Text>
           <Text accessibilityRole="header" style={[styles.title, font]}>
             Ваш переезд — понятными шагами
@@ -119,6 +194,138 @@ export function MobilePersonalPlan({
           </Text>
           {current?.phase !== "closed" && (
             <>
+              <PlanButton
+                title={
+                  editing.uncertain
+                    ? "Продолжить сохранение шага"
+                    : "Добавить шаг"
+                }
+                disabled={
+                  resourceBusy ||
+                  editing.busy ||
+                  editing.needsReload ||
+                  current?.needsRefresh ||
+                  !editorActions
+                }
+                onPress={() => editorActions?.startCreate()}
+              />
+              {editing.mode !== "closed" && (
+                <View style={styles.card}>
+                  <Text
+                    accessibilityRole="header"
+                    style={[styles.cardTitle, font]}
+                  >
+                    {editing.mode === "create"
+                      ? "Новый шаг"
+                      : editing.mode === "remove"
+                        ? "Удалить шаг?"
+                        : "Изменить шаг"}
+                  </Text>
+                  {editing.mode === "remove" ? (
+                    <Text style={copy}>{editing.title}</Text>
+                  ) : (
+                    <>
+                      <Field
+                        label="Название шага"
+                        value={editing.title}
+                        maxLength={120}
+                        editable={
+                          !editing.busy &&
+                          !editing.uncertain &&
+                          !editing.needsReload
+                        }
+                        onChangeText={(title) =>
+                          editorActions?.change({ title })
+                        }
+                      />
+                      <Field
+                        label="Описание шага"
+                        value={editing.details}
+                        maxLength={4000}
+                        multiline
+                        numberOfLines={5}
+                        style={styles.detailsInput}
+                        editable={
+                          !editing.busy &&
+                          !editing.uncertain &&
+                          !editing.needsReload
+                        }
+                        onChangeText={(details) =>
+                          editorActions?.change({ details })
+                        }
+                      />
+                      {editing.mode === "edit" && (
+                        <View
+                          accessibilityRole="radiogroup"
+                          accessibilityLabel="Статус шага"
+                          style={styles.filters}
+                        >
+                          {(
+                            [
+                              ["pending", "В работе"],
+                              ["completed", "Выполнено"],
+                            ] as const
+                          ).map(([status, label]) => (
+                            <Pressable
+                              key={status}
+                              accessibilityRole="radio"
+                              accessibilityState={{
+                                checked: editing.status === status,
+                                disabled: editing.busy || editing.needsReload,
+                              }}
+                              disabled={editing.busy || editing.needsReload}
+                              onPress={() => editorActions?.change({ status })}
+                              style={[
+                                styles.filter,
+                                editing.status === status && styles.selected,
+                              ]}
+                            >
+                              <Text style={copy}>{label}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
+                    </>
+                  )}
+                  {!!editing.error && (
+                    <Text
+                      accessibilityRole="alert"
+                      style={[copy, styles.error]}
+                    >
+                      {editing.error}
+                    </Text>
+                  )}
+                  <PlanButton
+                    title={
+                      editing.busy
+                        ? "Сохраняем…"
+                        : editing.mode === "remove"
+                          ? "Удалить шаг"
+                          : editing.uncertain
+                            ? "Повторить это сохранение"
+                            : "Сохранить шаг"
+                    }
+                    disabled={
+                      editing.busy || editing.needsReload || resourceBusy
+                    }
+                    onPress={() =>
+                      void (editing.mode === "remove"
+                        ? editorActions?.remove()
+                        : editorActions?.save())
+                    }
+                  />
+                  <PlanButton
+                    title="Отмена"
+                    onPress={() => editorActions?.cancel()}
+                    secondary
+                  />
+                </View>
+              )}
+              {editing.mode === "closed" && !!editing.error && (
+                <Text accessibilityRole="alert" style={[copy, styles.error]}>
+                  {editing.error}
+                </Text>
+              )}
               {summary && (
                 <View style={styles.card}>
                   <Text style={[styles.meta, font]}>МОЙ ПЛАН</Text>
@@ -151,10 +358,13 @@ export function MobilePersonalPlan({
                     accessibilityLabel={`${label}: ${count ?? "загрузка"}`}
                     accessibilityState={{
                       checked: (current?.filter ?? "all") === value,
-                      disabled: !actions || current?.mutating,
+                      disabled: !actions || current?.mutating || editing.busy,
                     }}
-                    disabled={!actions || current?.mutating}
-                    onPress={() => void actions?.select(value)}
+                    disabled={!actions || current?.mutating || editing.busy}
+                    onPress={() => {
+                      if (!editor.current?.snapshot().busy)
+                        void actions?.select(value);
+                    }}
                     style={[
                       styles.filter,
                       (current?.filter ?? "all") === value && styles.selected,
@@ -173,12 +383,17 @@ export function MobilePersonalPlan({
               <PlanButton
                 title="Обновить план"
                 disabled={busy}
-                onPress={() => void actions?.load()}
+                onPress={() => {
+                  if (editorActions) void editorActions.refresh();
+                  else void actions?.load();
+                }}
                 secondary
               />
               {busy && (
                 <Text accessibilityLiveRegion="polite" style={copy}>
-                  {current?.mutating ? "Сохраняем шаг…" : "Загружаем план…"}
+                  {current?.mutating || editing.busy
+                    ? "Сохраняем шаг…"
+                    : "Загружаем план…"}
                 </Text>
               )}
               {!busy && !current?.error && !current?.items.length && (
@@ -192,7 +407,7 @@ export function MobilePersonalPlan({
                   </Text>
                   <Text style={copy}>
                     {summary?.total === 0
-                      ? "Добавьте шаг из диалога в веб-версии CityGo. Он появится здесь, и вы сможете отметить его выполнение."
+                      ? "Добавьте свой первый шаг. Здесь можно изменять план и отмечать выполненное."
                       : current?.filter === "completed"
                         ? "Отметьте готовый шаг — он появится здесь."
                         : "Вы завершили все сохранённые шаги."}
@@ -217,16 +432,29 @@ export function MobilePersonalPlan({
                         : "Отметить выполненным"
                     }
                     disabled={blocked}
-                    onPress={() =>
+                    onPress={() => {
+                      if (editorBlocksResource()) return;
                       void actions?.update(item, {
                         expectedRevision: item.revision,
                         title: item.title,
                         details: item.details,
                         status:
                           item.status === "completed" ? "pending" : "completed",
-                      })
-                    }
+                      });
+                    }}
                     secondary={item.status === "completed"}
+                  />
+                  <PlanButton
+                    title="Изменить шаг"
+                    disabled={blocked}
+                    onPress={() => editorActions?.startItem(item, "edit")}
+                    secondary
+                  />
+                  <PlanButton
+                    title="Удалить шаг"
+                    disabled={blocked}
+                    onPress={() => editorActions?.startItem(item, "remove")}
+                    secondary
                   />
                 </View>
               ))}
@@ -238,12 +466,7 @@ export function MobilePersonalPlan({
                   secondary
                 />
               )}
-              <PlanButton title="Продолжить разговор" onPress={onClose} />
-              <PlanButton
-                title="Добавить или изменить шаг в веб-версии"
-                onPress={onOpenWebPlan}
-                secondary
-              />
+              <PlanButton title="Продолжить разговор" onPress={close} />
             </>
           )}
         </ScrollView>
@@ -392,4 +615,5 @@ const styles = StyleSheet.create({
   secondaryLabel: { color: tokens.color.foreground },
   disabled: { opacity: 0.5 },
   error: { color: tokens.color.danger },
+  detailsInput: { minHeight: 120, textAlignVertical: "top" },
 });
